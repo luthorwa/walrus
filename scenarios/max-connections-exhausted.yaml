@@ -22,6 +22,7 @@
 # Детали и обоснование выбора detect - в scenarios/NOTES.md.
 
 id: 3
+category: ops-incident
 title: max-connections-exhausted
 description: "Исчерпание соединений: max_connections снижен и занят"
 

@@ -13,6 +13,7 @@
 # вопрос остаётся архитектору - см. scenarios/NOTES.md.
 
 id: 2
+category: ops-incident
 title: lock-contention
 description: "Зависшие транзакции: блокировка строки в walrus_lock_demo"
 

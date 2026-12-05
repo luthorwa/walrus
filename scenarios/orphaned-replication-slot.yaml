@@ -15,6 +15,7 @@
 # Детали - в scenarios/NOTES.md.
 
 id: 4
+category: ops-incident
 title: orphaned-replication-slot
 description: "Забытый слот репликации: неактивный слот удерживает WAL"
 
