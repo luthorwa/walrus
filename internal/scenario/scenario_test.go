@@ -94,6 +94,26 @@ func TestLoad_Valid(t *testing.T) {
 	}
 }
 
+func TestLoad_CategoryOptional(t *testing.T) {
+	without, err := loadString(t, validScenario)
+	if err != nil {
+		t.Fatalf("без category: неожиданная ошибка: %v", err)
+	}
+	if without.Category != "" {
+		t.Errorf("Category = %q, ожидалась пустая строка", without.Category)
+	}
+
+	with, err := loadString(t, strings.Replace(
+		validScenario, "title: replication-lag", "category: sql-correctness\ntitle: replication-lag", 1,
+	))
+	if err != nil {
+		t.Fatalf("с category: неожиданная ошибка: %v", err)
+	}
+	if with.Category != "sql-correctness" {
+		t.Errorf("Category = %q, ожидалось sql-correctness", with.Category)
+	}
+}
+
 func TestLoad_TimeoutParsed(t *testing.T) {
 	content := strings.Replace(validScenario, "poll_interval: 2s", "poll_interval: 500ms\n    timeout: 1m30s", 1)
 

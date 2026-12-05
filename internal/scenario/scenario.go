@@ -42,11 +42,15 @@ type Scenario struct {
 	// По нему тоже можно запускать: walrus run replication-lag.
 	Title string `yaml:"title"`
 	// Description - человекочитаемое описание (бывший title).
-	Description string   `yaml:"description"`
-	Inject      []Step   `yaml:"inject"`
-	Detect      []Detect `yaml:"detect"`
-	Hints       []string `yaml:"hints"`
-	Resolve     []Step   `yaml:"resolve"`
+	Description string `yaml:"description"`
+	// Category - необязательная группа сценария: ops-incident для инцидентов
+	// на кластере, sql-correctness для ловушек в SQL/схеме. Старые сценарии
+	// пока могут не указывать поле.
+	Category string   `yaml:"category,omitempty"`
+	Inject   []Step   `yaml:"inject"`
+	Detect   []Detect `yaml:"detect"`
+	Hints    []string `yaml:"hints"`
+	Resolve  []Step   `yaml:"resolve"`
 }
 
 // StorageKey - ключ сессий и рекордов в SQLite. Это Title, а не ID:
