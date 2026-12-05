@@ -27,6 +27,7 @@ detect:
 hints:
 - "Посмотрите reloptions и оценку n_dead_tup. Верните штатное обслуживание; VACUUM (ANALYZE) можно выполнить отдельно."
 - "Проверочный ремонт: ALTER TABLE walrus_30_av_off.items RESET (autovacuum_enabled);"
+- "Точная альтернатива оценке n_dead_tup: SELECT dead_tuple_count, dead_tuple_percent FROM pgstattuple('walrus_30_av_off.items'); — покажет физический мусор сразу после UPDATE. Это диагностика последствия, а не замена проверке reloptions."
 resolve:
 - type: sql
   target: primary

@@ -37,6 +37,7 @@ detect:
 hints:
 - "Проверьте, почему очередь UPDATE включает строки с неизменившимся label. Обычное <> не годится для NULL."
 - "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_noop.update_queue AS SELECT i.id, i.label FROM walrus_lab_noop.incoming i JOIN walrus_lab_noop.items t USING (id) WHERE t.label IS DISTINCT FROM i.label;"
+- "Альтернатива через pgstattuple: до вызова apply_batch() dead_tuple_count = 0, после — 4. Счётчик подтвердит перезапись, но не отличит 2 реально изменившиеся строки от 4 no-op, поэтому основная проверка — состав update_queue."
 resolve:
 - type: sql
   target: primary

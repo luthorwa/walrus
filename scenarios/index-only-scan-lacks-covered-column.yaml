@@ -32,6 +32,7 @@ detect:
 hints:
 - "Разберите EXPLAIN SELECT state FROM walrus_30_cover.orders WHERE lookup_id=42. Индекс должен покрывать и условие, и вывод."
 - "Проверочный ремонт: CREATE INDEX orders_lookup_cover_idx ON walrus_30_cover.orders(lookup_id) INCLUDE(state);"
+- "Альтернатива через pg_visibility: pg_visibility_map_summary('walrus_30_cover.orders') покажет all_visible/all_frozen, а pg_buffercache — какие страницы в кэше. Но без VACUUM all_visible останется 0 даже после правильного INCLUDE-индекса, поэтому решают покрытие индекса и Heap Fetches в EXPLAIN."
 resolve:
 - type: sql
   target: primary
