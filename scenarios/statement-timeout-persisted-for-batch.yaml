@@ -1,0 +1,42 @@
+id: 55
+category: sql-correctness
+title: statement-timeout-persisted-for-batch
+description: "Регламентный запрос отменяется из-за профиля коротких запросов"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_timeout_acl;
+      COMMENT ON SCHEMA walrus_30_timeout_acl IS 'walrus:statement-timeout-persisted-for-batch';
+      CREATE ROLE walrus_30_timeout_acl_client NOLOGIN;
+      ALTER ROLE walrus_30_timeout_acl_client SET statement_timeout TO '50ms';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_db_role_setting s WHERE s.setdatabase=0 AND s.setrole=to_regrole('walrus_30_timeout_acl_client')::oid
+      AND 'statement_timeout=50ms'=ANY(s.setconfig);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте pg_db_role_setting для роли регламентных задач. После исправления реальному клиенту надо открыть новое подключение."
+- "Проверочный ремонт: ALTER ROLE walrus_30_timeout_acl_client SET statement_timeout TO '2s';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_timeout_acl'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:statement-timeout-persisted-for-batch') THEN
+        DROP ROLE IF EXISTS walrus_30_timeout_acl_client;
+        DROP SCHEMA walrus_30_timeout_acl;
+      END IF;
+    END;
+    $walrus$;

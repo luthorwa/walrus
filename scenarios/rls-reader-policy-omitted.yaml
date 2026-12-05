@@ -1,0 +1,51 @@
+id: 53
+category: sql-correctness
+title: rls-reader-policy-omitted
+description: "Роль приложения внезапно видит пустую таблицу из-за RLS"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_rls_select;
+      COMMENT ON SCHEMA walrus_lab_rls_select IS 'walrus:rls-reader-policy-omitted';
+      CREATE ROLE walrus_lab_rls_select_client NOLOGIN;
+      CREATE TABLE walrus_lab_rls_select.documents (id integer PRIMARY KEY, tenant_id integer NOT NULL);
+      INSERT INTO walrus_lab_rls_select.documents VALUES (1, 42), (2, 77);
+      GRANT USAGE ON SCHEMA walrus_lab_rls_select TO walrus_lab_rls_select_client;
+      GRANT SELECT ON walrus_lab_rls_select.documents TO walrus_lab_rls_select_client;
+      ALTER TABLE walrus_lab_rls_select.documents ENABLE ROW LEVEL SECURITY;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r
+    WHERE r.oid = to_regclass('walrus_lab_rls_select.documents') AND r.relrowsecurity
+      AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = r.oid
+        AND p.polname = 'tenant_reader' AND p.polcmd = 'r' AND p.polpermissive
+        AND p.polroles = ARRAY[to_regrole('walrus_lab_rls_select_client')::oid] AND p.polqual IS NOT NULL);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните результаты администратора и роли walrus_lab_rls_select_client. Не отключайте RLS; создайте политику только для арендатора 42."
+- "Проверочный ремонт: CREATE POLICY tenant_reader ON walrus_lab_rls_select.documents FOR SELECT TO walrus_lab_rls_select_client USING (tenant_id = 42);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_rls_select'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:rls-reader-policy-omitted') THEN
+        DROP TABLE IF EXISTS walrus_lab_rls_select.documents;
+        REVOKE USAGE ON SCHEMA walrus_lab_rls_select FROM walrus_lab_rls_select_client;
+        DROP ROLE IF EXISTS walrus_lab_rls_select_client;
+        DROP SCHEMA walrus_lab_rls_select;
+      END IF;
+    END;
+    $walrus$;

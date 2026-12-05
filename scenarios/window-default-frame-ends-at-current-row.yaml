@@ -1,0 +1,44 @@
+id: 64
+category: sql-correctness
+title: window-default-frame-ends-at-current-row
+description: "Последнее состояние вычисляют по неправильному оконному кадру"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_window_last;
+      COMMENT ON SCHEMA walrus_30_window_last IS 'walrus:window-default-frame-ends-at-current-row';
+      CREATE TABLE walrus_30_window_last.history (ticket_id int NOT NULL, seq int NOT NULL,state text NOT NULL, PRIMARY KEY(ticket_id,seq));
+      INSERT INTO walrus_30_window_last.history VALUES (1,1,'open'),(1,2,'triage'),(1,3,'closed'),(2,1,'new');
+      CREATE VIEW walrus_30_window_last.states AS SELECT ticket_id,seq,last_value(state) OVER(PARTITION BY ticket_id ORDER BY seq) AS final_state FROM walrus_30_window_last.history;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS(SELECT FROM walrus_30_window_last.states s WHERE s.final_state IS DISTINCT FROM
+      (SELECT h.state FROM walrus_30_window_last.history h WHERE h.ticket_id=s.ticket_id ORDER BY h.seq DESC LIMIT 1)) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните кадр по умолчанию и рамку всей секции окна. ORDER BY seq здесь однозначен в пределах тикета."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_window_last.states AS SELECT ticket_id,seq,last_value(state) OVER( PARTITION BY ticket_id ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS final_state FROM walrus_30_window_last.history;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_window_last'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:window-default-frame-ends-at-current-row') THEN
+        DROP VIEW IF EXISTS walrus_30_window_last.states;
+        DROP TABLE IF EXISTS walrus_30_window_last.history;
+        DROP SCHEMA walrus_30_window_last;
+      END IF;
+    END;
+    $walrus$;

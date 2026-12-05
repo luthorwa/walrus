@@ -1,0 +1,48 @@
+id: 43
+category: sql-correctness
+title: partition-column-type-wrapped-breaks-pruning
+description: "Приведение ключа секционирования мешает отсечению секций"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_prune_cast;
+      COMMENT ON SCHEMA walrus_30_prune_cast IS 'walrus:partition-column-type-wrapped-breaks-pruning';
+      CREATE TABLE walrus_30_prune_cast.events(day date NOT NULL,id int NOT NULL) PARTITION BY RANGE(day);
+      CREATE TABLE walrus_30_prune_cast.january PARTITION OF walrus_30_prune_cast.events FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+      CREATE TABLE walrus_30_prune_cast.february PARTITION OF walrus_30_prune_cast.events FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');
+      INSERT INTO walrus_30_prune_cast.events VALUES('2026-01-10',1),('2026-02-10',2);
+      CREATE VIEW walrus_30_prune_cast.jan_day AS SELECT id FROM walrus_30_prune_cast.events WHERE day::text='2026-01-10';
+      CREATE FUNCTION walrus_30_prune_cast.explain_probe() RETURNS jsonb LANGUAGE plpgsql SET enable_partition_pruning TO on AS $f$
+      DECLARE p jsonb; BEGIN EXECUTE 'EXPLAIN (FORMAT JSON) SELECT * FROM walrus_30_prune_cast.jan_day' INTO p; RETURN p; END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN jsonb_path_exists(walrus_30_prune_cast.explain_probe(), '$.** ? (@."Relation Name" == "february")') THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Смотрите дочерние узлы EXPLAIN. Преобразуйте входное значение к date, не оборачивайте секционный ключ в выражение."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_prune_cast.jan_day AS SELECT id FROM walrus_30_prune_cast.events WHERE day=DATE '2026-01-10';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_prune_cast'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:partition-column-type-wrapped-breaks-pruning') THEN
+        DROP FUNCTION IF EXISTS walrus_30_prune_cast.explain_probe();
+        DROP VIEW IF EXISTS walrus_30_prune_cast.jan_day;
+        DROP TABLE IF EXISTS walrus_30_prune_cast.events;
+        DROP SCHEMA walrus_30_prune_cast;
+      END IF;
+    END;
+    $walrus$;

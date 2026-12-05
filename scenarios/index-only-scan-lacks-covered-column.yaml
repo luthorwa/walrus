@@ -1,0 +1,48 @@
+id: 28
+category: sql-correctness
+title: index-only-scan-lacks-covered-column
+description: "После изменения запроса чтение стало ходить в heap"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_cover;
+      COMMENT ON SCHEMA walrus_30_cover IS 'walrus:index-only-scan-lacks-covered-column';
+      CREATE TABLE walrus_30_cover.orders (id integer PRIMARY KEY, lookup_id integer NOT NULL, state text NOT NULL);
+      INSERT INTO walrus_30_cover.orders SELECT i,i,'paid' FROM generate_series(1,10000) g(i);
+      CREATE INDEX orders_lookup_idx ON walrus_30_cover.orders(lookup_id);
+      ANALYZE walrus_30_cover.orders;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid=to_regclass('walrus_30_cover.orders') AND NOT EXISTS (
+      SELECT FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid JOIN pg_am m ON m.oid=x.relam
+      JOIN pg_attribute k ON k.attrelid=r.oid AND k.attname='lookup_id'
+      JOIN pg_attribute v ON v.attrelid=r.oid AND v.attname='state'
+      WHERE i.indrelid=r.oid AND i.indkey[0]=k.attnum AND v.attnum=ANY(i.indkey)
+        AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND m.amname='btree');
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Разберите EXPLAIN SELECT state FROM walrus_30_cover.orders WHERE lookup_id=42. Индекс должен покрывать и условие, и вывод."
+- "Проверочный ремонт: CREATE INDEX orders_lookup_cover_idx ON walrus_30_cover.orders(lookup_id) INCLUDE(state);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_cover'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:index-only-scan-lacks-covered-column') THEN
+        DROP TABLE IF EXISTS walrus_30_cover.orders;
+        DROP SCHEMA walrus_30_cover;
+      END IF;
+    END;
+    $walrus$;

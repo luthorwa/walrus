@@ -1,0 +1,53 @@
+id: 7
+category: sql-correctness
+title: audit-trigger-left-disabled
+description: "После загрузки не включили триггер аудита"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_audit;
+      COMMENT ON SCHEMA walrus_lab_audit IS 'walrus:audit-trigger-left-disabled';
+      CREATE TABLE walrus_lab_audit.items (id integer PRIMARY KEY, value text);
+      CREATE TABLE walrus_lab_audit.item_audit (item_id integer, new_value text);
+      CREATE FUNCTION walrus_lab_audit.log_item() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN INSERT INTO walrus_lab_audit.item_audit VALUES (NEW.id, NEW.value); RETURN NEW; END; $fn$;
+      CREATE TRIGGER items_audit AFTER UPDATE ON walrus_lab_audit.items FOR EACH ROW EXECUTE FUNCTION walrus_lab_audit.log_item();
+      INSERT INTO walrus_lab_audit.items VALUES (1, 'old');
+      ALTER TABLE walrus_lab_audit.items DISABLE TRIGGER items_audit;
+      UPDATE walrus_lab_audit.items SET value = 'new' WHERE id = 1;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid = to_regclass('walrus_lab_audit.items')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_trigger t WHERE t.tgrelid = r.oid AND t.tgname = 'items_audit'
+          AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
+      );
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте pg_trigger.tgenabled: в обычной сессии подходят режимы O и A, но не D и не R."
+- "Проверочный ремонт: ALTER TABLE walrus_lab_audit.items ENABLE TRIGGER items_audit;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_audit'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:audit-trigger-left-disabled') THEN
+        DROP TABLE IF EXISTS walrus_lab_audit.items;
+        DROP FUNCTION IF EXISTS walrus_lab_audit.log_item();
+        DROP TABLE IF EXISTS walrus_lab_audit.item_audit;
+        DROP SCHEMA walrus_lab_audit;
+      END IF;
+    END;
+    $walrus$;

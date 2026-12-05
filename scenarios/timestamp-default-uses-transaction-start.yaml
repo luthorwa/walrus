@@ -1,0 +1,42 @@
+id: 57
+category: sql-correctness
+title: timestamp-default-uses-transaction-start
+description: "Время события совпадает с началом транзакции, а не со временем записи"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_stamp;
+      COMMENT ON SCHEMA walrus_lab_stamp IS 'walrus:timestamp-default-uses-transaction-start';
+      CREATE TABLE walrus_lab_stamp.events (id integer PRIMARY KEY, event_time timestamptz NOT NULL DEFAULT now());
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_attribute a WHERE a.attrelid=to_regclass('walrus_lab_stamp.events') AND a.attname='event_time'
+      AND NOT EXISTS (SELECT 1 FROM pg_attrdef d WHERE d.adrelid=a.attrelid AND d.adnum=a.attnum
+         AND pg_get_expr(d.adbin,d.adrelid)='clock_timestamp()');
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните now(), statement_timestamp() и clock_timestamp(). По условию нужно время каждого вызова, даже внутри одного оператора."
+- "Проверочный ремонт: ALTER TABLE walrus_lab_stamp.events ALTER COLUMN event_time SET DEFAULT clock_timestamp();"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_stamp'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:timestamp-default-uses-transaction-start') THEN
+        DROP TABLE IF EXISTS walrus_lab_stamp.events;
+        DROP SCHEMA walrus_lab_stamp;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,47 @@
+id: 49
+category: sql-correctness
+title: publication-omits-new-table
+description: "Новая таблица не попала в публикацию CDC"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_pub_table;
+      COMMENT ON SCHEMA walrus_lab_pub_table IS 'walrus:publication-omits-new-table';
+      CREATE TABLE walrus_lab_pub_table.orders (id integer PRIMARY KEY);
+      CREATE TABLE walrus_lab_pub_table.returns (id integer PRIMARY KEY);
+      INSERT INTO walrus_lab_pub_table.returns VALUES (1);
+      CREATE PUBLICATION walrus_lab_pub_table_pub FOR TABLE walrus_lab_pub_table.orders;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_publication p WHERE p.pubname = 'walrus_lab_pub_table_pub'
+      AND NOT EXISTS (SELECT 1 FROM pg_publication_tables t WHERE t.pubname=p.pubname
+                      AND t.schemaname='walrus_lab_pub_table' AND t.tablename='returns');
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните pg_publication_tables со списком таблиц релиза; добавьте returns. Действия на подписчике для реального контура выполняются отдельно."
+- "Проверочный ремонт: ALTER PUBLICATION walrus_lab_pub_table_pub ADD TABLE walrus_lab_pub_table.returns;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_pub_table'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:publication-omits-new-table') THEN
+        DROP PUBLICATION IF EXISTS walrus_lab_pub_table_pub;
+        DROP TABLE IF EXISTS walrus_lab_pub_table.returns;
+        DROP TABLE IF EXISTS walrus_lab_pub_table.orders;
+        DROP SCHEMA walrus_lab_pub_table;
+      END IF;
+    END;
+    $walrus$;

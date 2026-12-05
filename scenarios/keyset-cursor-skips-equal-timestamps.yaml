@@ -1,0 +1,47 @@
+id: 32
+category: sql-correctness
+title: keyset-cursor-skips-equal-timestamps
+description: "Постраничная выгрузка пропускает строки с одинаковым временем"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_cursor_tie;
+      COMMENT ON SCHEMA walrus_30_cursor_tie IS 'walrus:keyset-cursor-skips-equal-timestamps';
+      CREATE TABLE walrus_30_cursor_tie.items (id int PRIMARY KEY, created_at timestamptz NOT NULL);
+      INSERT INTO walrus_30_cursor_tie.items VALUES (1,'2026-03-01 10:00+00'),(2,'2026-03-01 10:00+00'),(3,'2026-03-01 10:01+00');
+      CREATE INDEX items_cursor_idx ON walrus_30_cursor_tie.items(created_at,id);
+      CREATE FUNCTION walrus_30_cursor_tie.page_after(p_time timestamptz,p_id int) RETURNS TABLE(id int) LANGUAGE sql STABLE AS $f$
+        SELECT i.id FROM walrus_30_cursor_tie.items i WHERE i.created_at>p_time ORDER BY i.created_at,i.id LIMIT 2
+      $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN ARRAY(SELECT id FROM walrus_30_cursor_tie.page_after(TIMESTAMPTZ '2026-03-01 10:00+00',1))
+      IS DISTINCT FROM ARRAY[2,3] THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните состав ORDER BY и курсора. Нужен уникальный упорядочивающий суффикс и такое же сравнение пары полей."
+- "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_30_cursor_tie.page_after(p_time timestamptz,p_id int) RETURNS TABLE(id int) LANGUAGE sql STABLE AS $f$ SELECT i.id FROM walrus_30_cursor_tie.items i WHERE (i.created_at,i.id)>(p_time,p_id) ORDER BY i.created_at,i.id LIMIT 2 $f$;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_cursor_tie'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:keyset-cursor-skips-equal-timestamps') THEN
+        DROP FUNCTION IF EXISTS walrus_30_cursor_tie.page_after(timestamptz,integer);
+        DROP TABLE IF EXISTS walrus_30_cursor_tie.items;
+        DROP SCHEMA walrus_30_cursor_tie;
+      END IF;
+    END;
+    $walrus$;

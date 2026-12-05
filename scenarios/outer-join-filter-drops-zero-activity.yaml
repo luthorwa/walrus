@@ -1,0 +1,49 @@
+id: 42
+category: sql-correctness
+title: outer-join-filter-drops-zero-activity
+description: "Отчёт по клиентам потерял строки с нулевой активностью"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_outer_where;
+      COMMENT ON SCHEMA walrus_30_outer_where IS 'walrus:outer-join-filter-drops-zero-activity';
+      CREATE TABLE walrus_30_outer_where.users (id int PRIMARY KEY);
+      CREATE TABLE walrus_30_outer_where.jobs (id int PRIMARY KEY, user_id int NOT NULL,status text NOT NULL);
+      INSERT INTO walrus_30_outer_where.users VALUES(1),(2),(3);
+      INSERT INTO walrus_30_outer_where.jobs VALUES(10,1,'done'),(20,2,'open');
+      CREATE VIEW walrus_30_outer_where.activity AS SELECT u.id,count(j.id) AS completed FROM walrus_30_outer_where.users u
+        LEFT JOIN walrus_30_outer_where.jobs j ON j.user_id=u.id WHERE j.status='done' GROUP BY u.id;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH wanted AS (SELECT u.id,(SELECT count(*) FROM walrus_30_outer_where.jobs j WHERE j.user_id=u.id AND j.status='done') AS completed FROM walrus_30_outer_where.users u)
+    SELECT CASE WHEN EXISTS(SELECT FROM wanted w FULL JOIN walrus_30_outer_where.activity a USING(id)
+      WHERE w.completed IS DISTINCT FROM a.completed) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте результат для клиента без работ и клиента только с open. COUNT(*) после LEFT JOIN тоже не подойдёт для нуля."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_outer_where.activity AS SELECT u.id,count(j.id) AS completed FROM walrus_30_outer_where.users u LEFT JOIN walrus_30_outer_where.jobs j ON j.user_id=u.id AND j.status='done' GROUP BY u.id;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_outer_where'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:outer-join-filter-drops-zero-activity') THEN
+        DROP VIEW IF EXISTS walrus_30_outer_where.activity;
+        DROP TABLE IF EXISTS walrus_30_outer_where.jobs;
+        DROP TABLE IF EXISTS walrus_30_outer_where.users;
+        DROP SCHEMA walrus_30_outer_where;
+      END IF;
+    END;
+    $walrus$;

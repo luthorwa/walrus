@@ -1,0 +1,46 @@
+id: 33
+category: sql-correctness
+title: legacy-default-masks-missing-input
+description: "Старый DEFAULT молча подставляет чужой магазин новым заказам"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_sentinel;
+      COMMENT ON SCHEMA walrus_lab_sentinel IS 'walrus:legacy-default-masks-missing-input';
+      CREATE TABLE walrus_lab_sentinel.orders (id integer PRIMARY KEY, store_id integer NOT NULL DEFAULT 99);
+      INSERT INTO walrus_lab_sentinel.orders (id) VALUES (1);
+      CREATE TABLE walrus_lab_sentinel.source_map (order_id integer PRIMARY KEY, store_id integer NOT NULL);
+      INSERT INTO walrus_lab_sentinel.source_map VALUES (1,7);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_attribute a WHERE a.attrelid=to_regclass('walrus_lab_sentinel.orders') AND a.attname='store_id'
+      AND (a.atthasdef OR EXISTS (SELECT 1 FROM walrus_lab_sentinel.source_map m LEFT JOIN walrus_lab_sentinel.orders o ON o.id=m.order_id
+                                WHERE o.store_id IS DISTINCT FROM m.store_id));
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Найдите DEFAULT в каталоге и сверьте сохранившиеся заказы с учебным source_map. Исправьте и DDL, и старые данные."
+- "Проверочный ремонт: BEGIN; ALTER TABLE walrus_lab_sentinel.orders ALTER COLUMN store_id DROP DEFAULT; UPDATE walrus_lab_sentinel.orders o SET store_id=m.store_id FROM walrus_lab_sentinel.source_map m WHERE o.id=m.order_id AND o.store_id IS DISTINCT FROM m.store_id; COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_sentinel'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:legacy-default-masks-missing-input') THEN
+        DROP TABLE IF EXISTS walrus_lab_sentinel.orders;
+        DROP TABLE IF EXISTS walrus_lab_sentinel.source_map;
+        DROP SCHEMA walrus_lab_sentinel;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,62 @@
+id: 21
+category: sql-correctness
+title: exception-swallowed-marks-import-success
+description: "Импорт сообщает об успехе после отката загрузки строк"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_import_status;
+      COMMENT ON SCHEMA walrus_30_import_status IS 'walrus:exception-swallowed-marks-import-success';
+      CREATE TABLE walrus_30_import_status.target (id int PRIMARY KEY);
+      CREATE TABLE walrus_30_import_status.status (batch_id int PRIMARY KEY, state text NOT NULL);
+      CREATE FUNCTION walrus_30_import_status.apply(p_batch int) RETURNS void LANGUAGE plpgsql AS $f$
+      BEGIN
+        BEGIN
+          INSERT INTO walrus_30_import_status.target VALUES (1),(1);
+        EXCEPTION WHEN unique_violation THEN NULL;
+        END;
+        INSERT INTO walrus_30_import_status.status VALUES(p_batch,'done');
+      END; $f$;
+      CREATE FUNCTION walrus_30_import_status.misreports() RETURNS boolean LANGUAGE plpgsql AS $f$
+      DECLARE false_success boolean;
+      BEGIN
+        BEGIN
+          PERFORM walrus_30_import_status.apply(-1);
+          SELECT EXISTS(SELECT FROM walrus_30_import_status.status WHERE batch_id=-1 AND state='done') INTO false_success;
+          RAISE SQLSTATE 'W0033' USING MESSAGE = 'rollback the probe';
+        EXCEPTION WHEN SQLSTATE 'W0033' THEN RETURN false_success;
+        END;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_30_import_status.misreports() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте границы EXCEPTION и где присваивается done. Не отмечайте неудачную пачку успешной: здесь контракт требует сохранить failed."
+- "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_30_import_status.apply(p_batch int) RETURNS void LANGUAGE plpgsql AS $f$ BEGIN BEGIN INSERT INTO walrus_30_import_status.target VALUES (1),(1); INSERT INTO walrus_30_import_status.status VALUES(p_batch,'done'); EXCEPTION WHEN unique_violation THEN INSERT INTO walrus_30_import_status.status VALUES(p_batch,'failed'); END; END; $f$;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_import_status'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:exception-swallowed-marks-import-success') THEN
+        DROP FUNCTION IF EXISTS walrus_30_import_status.misreports();
+        DROP FUNCTION IF EXISTS walrus_30_import_status.apply(integer);
+        DROP TABLE IF EXISTS walrus_30_import_status.status;
+        DROP TABLE IF EXISTS walrus_30_import_status.target;
+        DROP SCHEMA walrus_30_import_status;
+      END IF;
+    END;
+    $walrus$;

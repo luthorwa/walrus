@@ -1,0 +1,49 @@
+id: 58
+category: sql-correctness
+title: union-distinct-loses-payments
+description: "Суммарный отчёт теряет независимые платежи равного номинала"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_union_all;
+      COMMENT ON SCHEMA walrus_30_union_all IS 'walrus:union-distinct-loses-payments';
+      CREATE TABLE walrus_30_union_all.web (id int PRIMARY KEY, day date NOT NULL, cents int NOT NULL);
+      CREATE TABLE walrus_30_union_all.store (id int PRIMARY KEY, day date NOT NULL, cents int NOT NULL);
+      INSERT INTO walrus_30_union_all.web VALUES(1,'2026-02-01',500),(2,'2026-02-01',500);
+      INSERT INTO walrus_30_union_all.store VALUES(1,'2026-02-01',500);
+      CREATE VIEW walrus_30_union_all.daily AS SELECT day,sum(cents) AS total FROM
+        (SELECT day,cents FROM walrus_30_union_all.web UNION SELECT day,cents FROM walrus_30_union_all.store) u GROUP BY day;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT total FROM walrus_30_union_all.daily WHERE day='2026-02-01') IS DISTINCT FROM
+      ((SELECT sum(cents) FROM walrus_30_union_all.web WHERE day='2026-02-01')+
+       (SELECT sum(cents) FROM walrus_30_union_all.store WHERE day='2026-02-01')) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Разберите разницу UNION и UNION ALL. Дедупликация по сумме и дню не соответствует идентичности платежа."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_union_all.daily AS SELECT day,sum(cents) AS total FROM (SELECT day,cents FROM walrus_30_union_all.web UNION ALL SELECT day,cents FROM walrus_30_union_all.store) u GROUP BY day;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_union_all'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:union-distinct-loses-payments') THEN
+        DROP VIEW IF EXISTS walrus_30_union_all.daily;
+        DROP TABLE IF EXISTS walrus_30_union_all.store;
+        DROP TABLE IF EXISTS walrus_30_union_all.web;
+        DROP SCHEMA walrus_30_union_all;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,41 @@
+id: 60
+category: sql-correctness
+title: unlogged-table-used-for-durable-outbox
+description: "Очередь исходящих событий оказалась UNLOGGED"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_outbox;
+      COMMENT ON SCHEMA walrus_lab_outbox IS 'walrus:unlogged-table-used-for-durable-outbox';
+      CREATE UNLOGGED TABLE walrus_lab_outbox.outbox (id integer PRIMARY KEY, payload text NOT NULL);
+      INSERT INTO walrus_lab_outbox.outbox VALUES (1, 'order-created');
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class WHERE oid=to_regclass('walrus_lab_outbox.outbox') AND relpersistence <> 'p';
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте relpersistence. Для долговечного outbox нужен режим LOGGED; на большой таблице переход планируют как переписывание таблицы."
+- "Проверочный ремонт: ALTER TABLE walrus_lab_outbox.outbox SET LOGGED;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_outbox'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:unlogged-table-used-for-durable-outbox') THEN
+        DROP TABLE IF EXISTS walrus_lab_outbox.outbox;
+        DROP SCHEMA walrus_lab_outbox;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,47 @@
+id: 39
+category: sql-correctness
+title: not-in-null-empties-queue
+description: "Один NULL в стоп-листе скрывает всю очередь"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_nullable_anti;
+      COMMENT ON SCHEMA walrus_lab_nullable_anti IS 'walrus:not-in-null-empties-queue';
+      CREATE TABLE walrus_lab_nullable_anti.jobs (id integer PRIMARY KEY);
+      CREATE TABLE walrus_lab_nullable_anti.blocked (job_id integer);
+      INSERT INTO walrus_lab_nullable_anti.jobs VALUES (1),(2);
+      INSERT INTO walrus_lab_nullable_anti.blocked VALUES (2),(NULL);
+      CREATE VIEW walrus_lab_nullable_anti.pending AS SELECT id FROM walrus_lab_nullable_anti.jobs WHERE id NOT IN (SELECT job_id FROM walrus_lab_nullable_anti.blocked);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH expected AS (SELECT j.id FROM walrus_lab_nullable_anti.jobs j WHERE NOT EXISTS (SELECT 1 FROM walrus_lab_nullable_anti.blocked b WHERE b.job_id=j.id))
+    SELECT count(*) FROM expected e FULL JOIN walrus_lab_nullable_anti.pending p USING (id) WHERE e.id IS NULL OR p.id IS NULL;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте наличие NULL в правой части NOT IN и трёхзначную логику. Для очереди здесь подходит коррелированный NOT EXISTS."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_nullable_anti.pending AS SELECT j.id FROM walrus_lab_nullable_anti.jobs j WHERE NOT EXISTS (SELECT 1 FROM walrus_lab_nullable_anti.blocked b WHERE b.job_id=j.id);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_nullable_anti'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:not-in-null-empties-queue') THEN
+        DROP VIEW IF EXISTS walrus_lab_nullable_anti.pending;
+        DROP TABLE IF EXISTS walrus_lab_nullable_anti.blocked;
+        DROP TABLE IF EXISTS walrus_lab_nullable_anti.jobs;
+        DROP SCHEMA walrus_lab_nullable_anti;
+      END IF;
+    END;
+    $walrus$;

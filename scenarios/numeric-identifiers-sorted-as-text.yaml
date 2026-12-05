@@ -1,0 +1,44 @@
+id: 40
+category: sql-correctness
+title: numeric-identifiers-sorted-as-text
+description: "Новые номера выгрузки сортируются как строки: 1, 10, 2"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_text_sort;
+      COMMENT ON SCHEMA walrus_lab_text_sort IS 'walrus:numeric-identifiers-sorted-as-text';
+      CREATE TABLE walrus_lab_text_sort.imports (run_number text PRIMARY KEY CHECK(run_number ~ '^[1-9][0-9]{0,8}$'));
+      INSERT INTO walrus_lab_text_sort.imports VALUES ('1'),('2'),('10');
+      CREATE VIEW walrus_lab_text_sort.latest AS SELECT max(run_number COLLATE "C") AS run_number FROM walrus_lab_text_sort.imports;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT run_number FROM walrus_lab_text_sort.latest) IS DISTINCT FROM
+      (SELECT max(run_number::integer)::text FROM walrus_lab_text_sort.imports) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните результаты max() для text и integer. Проверьте формат во входном контракте; здесь гарантированы положительные числа до девяти цифр."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_text_sort.latest AS SELECT (max(run_number::integer)::text COLLATE \"C\") AS run_number FROM walrus_lab_text_sort.imports;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_text_sort'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:numeric-identifiers-sorted-as-text') THEN
+        DROP VIEW IF EXISTS walrus_lab_text_sort.latest;
+        DROP TABLE IF EXISTS walrus_lab_text_sort.imports;
+        DROP SCHEMA walrus_lab_text_sort;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,46 @@
+id: 65
+category: sql-correctness
+title: writer-missing-returning-column-grant
+description: "INSERT разрешён, но приложение не может получить ID через RETURNING"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_acl_return;
+      COMMENT ON SCHEMA walrus_30_acl_return IS 'walrus:writer-missing-returning-column-grant';
+      CREATE ROLE walrus_30_acl_return_client NOLOGIN;
+      CREATE TABLE walrus_30_acl_return.items (id integer PRIMARY KEY, confidential text);
+      GRANT USAGE ON SCHEMA walrus_30_acl_return TO walrus_30_acl_return_client;
+      GRANT INSERT ON walrus_30_acl_return.items TO walrus_30_acl_return_client;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN has_table_privilege('walrus_30_acl_return_client','walrus_30_acl_return.items','INSERT')
+      AND NOT has_column_privilege('walrus_30_acl_return_client','walrus_30_acl_return.items','id','SELECT') THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Разделите право записи и право чтения столбца из RETURNING. Для ремонта достаточно SELECT (id), не выдавайте SELECT на всю таблицу."
+- "Проверочный ремонт: GRANT SELECT (id) ON walrus_30_acl_return.items TO walrus_30_acl_return_client;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_acl_return'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:writer-missing-returning-column-grant') THEN
+        DROP TABLE IF EXISTS walrus_30_acl_return.items;
+        REVOKE USAGE ON SCHEMA walrus_30_acl_return FROM walrus_30_acl_return_client;
+        DROP ROLE IF EXISTS walrus_30_acl_return_client;
+        DROP SCHEMA walrus_30_acl_return;
+      END IF;
+    END;
+    $walrus$;

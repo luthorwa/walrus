@@ -1,0 +1,45 @@
+id: 44
+category: sql-correctness
+title: partition-default-catches-new-month
+description: "Данные нового месяца незаметно уходят в DEFAULT-секцию"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_part_route;
+      COMMENT ON SCHEMA walrus_lab_part_route IS 'walrus:partition-default-catches-new-month';
+      CREATE TABLE walrus_lab_part_route.events (id integer NOT NULL, day date NOT NULL) PARTITION BY RANGE (day);
+      CREATE TABLE walrus_lab_part_route.events_jan PARTITION OF walrus_lab_part_route.events FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+      CREATE TABLE walrus_lab_part_route.events_other PARTITION OF walrus_lab_part_route.events DEFAULT;
+      INSERT INTO walrus_lab_part_route.events VALUES (1, '2026-01-20'), (2, '2026-02-10');
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM walrus_lab_part_route.events AS e
+    WHERE e.day >= DATE '2026-02-01' AND e.day < DATE '2026-03-01'
+       AND e.tableoid = to_regclass('walrus_lab_part_route.events_other');
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте tableoid и границы секций. Создание февральской секции конфликтует с её строками в DEFAULT — сначала сохраните и переместите строки."
+- "Проверочный ремонт: BEGIN; LOCK TABLE walrus_lab_part_route.events IN ACCESS EXCLUSIVE MODE; CREATE TEMP TABLE walrus_lab_part_route_move ON COMMIT DROP AS SELECT * FROM walrus_lab_part_route.events_other WHERE day >= DATE '2026-02-01' AND day < DATE '2026-03-01'; DELETE FROM walrus_lab_part_route.events_other WHERE day >= DATE '2026-02-01' AND day < DATE '2026-03-01'; CREATE TABLE walrus_lab_part_route.events_feb PARTITION OF walrus_lab_part_route.events FOR VALUES FROM ('2026-02-01') TO ('2026-03-01'); INSERT INTO walrus_lab_part_route.events SELECT * FROM walrus_lab_part_route_move; COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_part_route'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:partition-default-catches-new-month') THEN
+        DROP TABLE IF EXISTS walrus_lab_part_route.events;
+        DROP SCHEMA walrus_lab_part_route;
+      END IF;
+    END;
+    $walrus$;

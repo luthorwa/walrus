@@ -1,0 +1,47 @@
+id: 23
+category: sql-correctness
+title: extended-stats-missing-for-correlated-filters
+description: "Планировщик перемножает селективность двух зависимых фильтров"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_ext_stats;
+      COMMENT ON SCHEMA walrus_30_ext_stats IS 'walrus:extended-stats-missing-for-correlated-filters';
+      CREATE TABLE walrus_30_ext_stats.metrics (region integer NOT NULL, segment integer NOT NULL);
+      INSERT INTO walrus_30_ext_stats.metrics SELECT i%100,i%100 FROM generate_series(1,10000) g(i);
+      ANALYZE walrus_30_ext_stats.metrics;
+      CREATE FUNCTION walrus_30_ext_stats.explain_probe() RETURNS jsonb LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN EXECUTE 'EXPLAIN (FORMAT JSON) SELECT * FROM walrus_30_ext_stats.metrics WHERE region=42 AND segment=42' INTO p;
+        RETURN p; END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (walrus_30_ext_stats.explain_probe() #>> '{0,Plan,Plan Rows}')::integer < 50 THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните оценку EXPLAIN с SELECT count(*). Нужна статистика зависимостей между атрибутами и новый ANALYZE."
+- "Проверочный ремонт: CREATE STATISTICS walrus_30_ext_stats.metrics_pair (dependencies) ON region,segment FROM walrus_30_ext_stats.metrics; ANALYZE walrus_30_ext_stats.metrics;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_ext_stats'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:extended-stats-missing-for-correlated-filters') THEN
+        DROP FUNCTION IF EXISTS walrus_30_ext_stats.explain_probe();
+        DROP TABLE IF EXISTS walrus_30_ext_stats.metrics;
+        DROP SCHEMA walrus_30_ext_stats;
+      END IF;
+    END;
+    $walrus$;

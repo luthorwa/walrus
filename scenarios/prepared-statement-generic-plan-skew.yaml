@@ -1,0 +1,53 @@
+id: 48
+category: sql-correctness
+title: prepared-statement-generic-plan-skew
+description: "Универсальный план плохо оценивает редкого арендатора"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_generic_plan;
+      COMMENT ON SCHEMA walrus_lab_generic_plan IS 'walrus:prepared-statement-generic-plan-skew';
+      CREATE TABLE walrus_lab_generic_plan.events (id integer PRIMARY KEY, tenant integer NOT NULL, data text NOT NULL);
+      INSERT INTO walrus_lab_generic_plan.events SELECT i, CASE WHEN i<=39990 THEN 1 ELSE 2 END, repeat('x',96) FROM generate_series(1,40000) AS g(i);
+      CREATE INDEX events_tenant_idx ON walrus_lab_generic_plan.events(tenant);
+      ANALYZE walrus_lab_generic_plan.events;
+      CREATE FUNCTION walrus_lab_generic_plan.show_plan(p_tenant integer) RETURNS jsonb LANGUAGE plpgsql
+        SET plan_cache_mode TO 'force_generic_plan' SET jit TO off AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        PREPARE walrus_lab_generic_probe(integer) AS SELECT data FROM walrus_lab_generic_plan.events WHERE tenant=$1;
+        EXECUTE format('EXPLAIN (FORMAT JSON) EXECUTE walrus_lab_generic_probe(%s)',p_tenant) INTO p;
+        DEALLOCATE walrus_lab_generic_probe;
+        RETURN p;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (walrus_lab_generic_plan.show_plan(2) #>> '{0,Plan,Plan Rows}')::integer > 1000 THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните Plan Rows и тип скана для арендатора 2. Проверьте plan_cache_mode учебной функции и попробуйте custom plan только для этого запроса."
+- "Проверочный ремонт: ALTER FUNCTION walrus_lab_generic_plan.show_plan(integer) SET plan_cache_mode TO 'force_custom_plan';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_generic_plan'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:prepared-statement-generic-plan-skew') THEN
+        DROP FUNCTION IF EXISTS walrus_lab_generic_plan.show_plan(integer);
+        DROP TABLE IF EXISTS walrus_lab_generic_plan.events;
+        DROP SCHEMA walrus_lab_generic_plan;
+      END IF;
+    END;
+    $walrus$;

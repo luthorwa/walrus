@@ -1,0 +1,46 @@
+id: 12
+category: sql-correctness
+title: child-inherits-table-but-not-primary-key
+description: "Новая таблица наследования не получила первичный ключ"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_inherit_pk;
+      COMMENT ON SCHEMA walrus_30_inherit_pk IS 'walrus:child-inherits-table-but-not-primary-key';
+      CREATE TABLE walrus_30_inherit_pk.base(id int PRIMARY KEY,label text NOT NULL);
+      CREATE TABLE walrus_30_inherit_pk.legacy_child () INHERITS (walrus_30_inherit_pk.base);
+      INSERT INTO walrus_30_inherit_pk.legacy_child VALUES (1,'canonical'),(1,'duplicate');
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (SELECT FROM ONLY walrus_30_inherit_pk.legacy_child GROUP BY id HAVING count(*)>1)
+      OR NOT EXISTS (SELECT FROM pg_constraint c JOIN pg_attribute a ON a.attrelid=c.conrelid
+      WHERE c.conrelid=to_regclass('walrus_30_inherit_pk.legacy_child') AND c.contype='p' AND a.attname='id'
+        AND c.conkey=ARRAY[a.attnum]) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сверьте PK на дочерней таблице отдельно. По учебному источнику верна строка canonical; PK нужен локальный, не сквозной по дереву."
+- "Проверочный ремонт: BEGIN; DELETE FROM ONLY walrus_30_inherit_pk.legacy_child WHERE id=1 AND label='duplicate'; ALTER TABLE walrus_30_inherit_pk.legacy_child ADD PRIMARY KEY(id); COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_inherit_pk'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:child-inherits-table-but-not-primary-key') THEN
+        DROP TABLE IF EXISTS walrus_30_inherit_pk.legacy_child;
+        DROP TABLE IF EXISTS walrus_30_inherit_pk.base;
+        DROP SCHEMA walrus_30_inherit_pk;
+      END IF;
+    END;
+    $walrus$;

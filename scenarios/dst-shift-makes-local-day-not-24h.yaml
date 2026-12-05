@@ -1,0 +1,46 @@
+id: 19
+category: sql-correctness
+title: dst-shift-makes-local-day-not-24h
+description: "Отчёт за местный день захватывает час следующего дня"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_dst_day;
+      COMMENT ON SCHEMA walrus_30_dst_day IS 'walrus:dst-shift-makes-local-day-not-24h';
+      CREATE TABLE walrus_30_dst_day.events (id int PRIMARY KEY, at_utc timestamptz NOT NULL);
+      INSERT INTO walrus_30_dst_day.events VALUES (1,'2026-03-29 21:30+00'),(2,'2026-03-29 22:30+00');
+      CREATE VIEW walrus_30_dst_day.local_day AS SELECT id FROM walrus_30_dst_day.events
+        WHERE at_utc >= TIMESTAMP '2026-03-29' AT TIME ZONE 'Europe/Berlin'
+          AND at_utc < (TIMESTAMP '2026-03-29' AT TIME ZONE 'Europe/Berlin') + INTERVAL '24 hours';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH expected AS (SELECT id FROM walrus_30_dst_day.events WHERE (at_utc AT TIME ZONE 'Europe/Berlin')::date=DATE '2026-03-29')
+    SELECT count(*) FROM expected e FULL JOIN walrus_30_dst_day.local_day d USING(id) WHERE e.id IS NULL OR d.id IS NULL;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Конвертируйте обе местные полуночи в моменты времени независимо. Проверьте записи в пределах спорного часа."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_dst_day.local_day AS SELECT id FROM walrus_30_dst_day.events WHERE at_utc >= TIMESTAMP '2026-03-29' AT TIME ZONE 'Europe/Berlin' AND at_utc < TIMESTAMP '2026-03-30' AT TIME ZONE 'Europe/Berlin';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_dst_day'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:dst-shift-makes-local-day-not-24h') THEN
+        DROP VIEW IF EXISTS walrus_30_dst_day.local_day;
+        DROP TABLE IF EXISTS walrus_30_dst_day.events;
+        DROP SCHEMA walrus_30_dst_day;
+      END IF;
+    END;
+    $walrus$;

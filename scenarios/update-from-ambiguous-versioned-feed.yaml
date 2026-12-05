@@ -1,0 +1,53 @@
+id: 61
+category: sql-correctness
+title: update-from-ambiguous-versioned-feed
+description: "Синхронизация может выбрать устаревшую версию строки из ленты"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_update_from;
+      COMMENT ON SCHEMA walrus_30_update_from IS 'walrus:update-from-ambiguous-versioned-feed';
+      CREATE TABLE walrus_30_update_from.catalog (sku int PRIMARY KEY, cents int NOT NULL);
+      CREATE TABLE walrus_30_update_from.feed (sku int NOT NULL, revision int NOT NULL, cents int NOT NULL, PRIMARY KEY(sku,revision));
+      INSERT INTO walrus_30_update_from.catalog VALUES (7,100);
+      INSERT INTO walrus_30_update_from.feed VALUES (7,1,120),(7,2,140),(7,3,155);
+      CREATE VIEW walrus_30_update_from.update_source AS SELECT sku,revision,cents FROM walrus_30_update_from.feed;
+      CREATE FUNCTION walrus_30_update_from.apply_feed() RETURNS void LANGUAGE sql AS $f$
+        UPDATE walrus_30_update_from.catalog c SET cents=f.cents FROM walrus_30_update_from.update_source f WHERE f.sku=c.sku
+      $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH expected AS (SELECT sku,max(revision) AS latest FROM walrus_30_update_from.feed GROUP BY sku),
+         actual AS (SELECT sku,count(*) AS matches,max(revision) AS latest FROM walrus_30_update_from.update_source GROUP BY sku)
+    SELECT count(*) FROM expected e FULL JOIN actual a USING(sku)
+    WHERE a.matches IS DISTINCT FROM 1::bigint OR a.latest IS DISTINCT FROM e.latest;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посчитайте, сколько входных строк соответствует одному SKU. Нормализуйте вход SQL-запроса по наибольшей ревизии, не удаляя историю из ленты."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_update_from.update_source AS SELECT DISTINCT ON (sku) sku,revision,cents FROM walrus_30_update_from.feed ORDER BY sku,revision DESC;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_update_from'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:update-from-ambiguous-versioned-feed') THEN
+        DROP FUNCTION IF EXISTS walrus_30_update_from.apply_feed();
+        DROP VIEW IF EXISTS walrus_30_update_from.update_source;
+        DROP TABLE IF EXISTS walrus_30_update_from.feed;
+        DROP TABLE IF EXISTS walrus_30_update_from.catalog;
+        DROP SCHEMA walrus_30_update_from;
+      END IF;
+    END;
+    $walrus$;

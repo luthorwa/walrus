@@ -1,0 +1,48 @@
+id: 17
+category: sql-correctness
+title: detached-partition-hidden-from-parent
+description: "После обслуживания секция осталась отдельной таблицей"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_detached;
+      COMMENT ON SCHEMA walrus_30_detached IS 'walrus:detached-partition-hidden-from-parent';
+      CREATE TABLE walrus_30_detached.events (id int NOT NULL, event_month int NOT NULL) PARTITION BY RANGE(event_month);
+      CREATE TABLE walrus_30_detached.events_jan PARTITION OF walrus_30_detached.events FOR VALUES FROM (1) TO (2);
+      CREATE TABLE walrus_30_detached.events_feb (LIKE walrus_30_detached.events INCLUDING ALL);
+      ALTER TABLE walrus_30_detached.events_feb ADD CHECK (event_month>=2 AND event_month<3);
+      INSERT INTO walrus_30_detached.events VALUES(1,1);
+      INSERT INTO walrus_30_detached.events_feb VALUES(2,2);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid=to_regclass('walrus_30_detached.events_feb')
+      AND NOT EXISTS (SELECT FROM pg_inherits i WHERE i.inhrelid=r.oid
+                     AND i.inhparent=to_regclass('walrus_30_detached.events') AND NOT i.inhdetachpending);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте pg_inherits. Сверьте границы с CHECK, затем присоедините февральскую таблицу без копирования строк."
+- "Проверочный ремонт: ALTER TABLE walrus_30_detached.events ATTACH PARTITION walrus_30_detached.events_feb FOR VALUES FROM (2) TO (3);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_detached'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:detached-partition-hidden-from-parent') THEN
+        DROP TABLE IF EXISTS walrus_30_detached.events;
+        DROP TABLE IF EXISTS walrus_30_detached.events_feb;
+        DROP SCHEMA walrus_30_detached;
+      END IF;
+    END;
+    $walrus$;

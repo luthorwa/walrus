@@ -1,0 +1,49 @@
+id: 63
+category: sql-correctness
+title: utf8-import-decoded-as-latin1
+description: "После импорта UTF-8 в справочнике появилась абракадабра"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_encoding;
+      COMMENT ON SCHEMA walrus_30_encoding IS 'walrus:utf8-import-decoded-as-latin1';
+      CREATE TABLE walrus_30_encoding.raw_import(id int PRIMARY KEY, label_bytes bytea NOT NULL);
+      CREATE TABLE walrus_30_encoding.labels(id int PRIMARY KEY, label text NOT NULL);
+      INSERT INTO walrus_30_encoding.raw_import VALUES (1,decode('436166c3a9','hex')),(2,decode('416c706861','hex'));
+      INSERT INTO walrus_30_encoding.labels SELECT id,convert_from(label_bytes,'LATIN1') FROM walrus_30_encoding.raw_import;
+      CREATE VIEW walrus_30_encoding.decoded_input AS SELECT id,convert_from(label_bytes,'LATIN1') AS label FROM walrus_30_encoding.raw_import;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (SELECT FROM walrus_30_encoding.raw_import r LEFT JOIN walrus_30_encoding.labels t USING(id)
+      LEFT JOIN walrus_30_encoding.decoded_input d USING(id)
+      WHERE t.label IS DISTINCT FROM convert_from(r.label_bytes,'UTF8')
+         OR d.label IS DISTINCT FROM convert_from(r.label_bytes,'UTF8')) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сверьте hex исходных байтов с ожидаемой кодировкой. Не перекодируйте весь справочник по внешнему виду строк: пересоберите пострадавшие значения из исходника."
+- "Проверочный ремонт: BEGIN; CREATE OR REPLACE VIEW walrus_30_encoding.decoded_input AS SELECT id,convert_from(label_bytes,'UTF8') AS label FROM walrus_30_encoding.raw_import; UPDATE walrus_30_encoding.labels t SET label=d.label FROM walrus_30_encoding.decoded_input d WHERE t.id=d.id AND t.label IS DISTINCT FROM d.label; COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_encoding'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:utf8-import-decoded-as-latin1') THEN
+        DROP VIEW IF EXISTS walrus_30_encoding.decoded_input;
+        DROP TABLE IF EXISTS walrus_30_encoding.labels;
+        DROP TABLE IF EXISTS walrus_30_encoding.raw_import;
+        DROP SCHEMA walrus_30_encoding;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,53 @@
+id: 25
+category: sql-correctness
+title: foreign-key-child-index-missing
+description: "Внешний ключ есть, но проверки удалений сканируют дочернюю таблицу"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_fk_lookup;
+      COMMENT ON SCHEMA walrus_lab_fk_lookup IS 'walrus:foreign-key-child-index-missing';
+      CREATE TABLE walrus_lab_fk_lookup.customers (id integer PRIMARY KEY);
+      CREATE TABLE walrus_lab_fk_lookup.orders (id integer PRIMARY KEY, customer_id integer NOT NULL REFERENCES walrus_lab_fk_lookup.customers(id));
+      INSERT INTO walrus_lab_fk_lookup.customers SELECT generate_series(1, 2001);
+      INSERT INTO walrus_lab_fk_lookup.orders SELECT i, 1 + (i % 2000) FROM generate_series(1, 20000) AS g(i);
+      ANALYZE walrus_lab_fk_lookup.orders;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_attribute AS a
+    WHERE a.attrelid = to_regclass('walrus_lab_fk_lookup.orders') AND a.attname = 'customer_id'
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = x.relam
+        WHERE i.indrelid = a.attrelid AND i.indkey[0] = a.attnum
+          AND i.indisvalid AND i.indisready AND i.indislive AND i.indpred IS NULL
+          AND am.amname = 'btree'
+      );
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте ведущий столбец индексов дочерней таблицы. Для примера возьмите EXPLAIN SELECT 1 FROM walrus_lab_fk_lookup.orders WHERE customer_id = 2001."
+- "Проверочный ремонт: CREATE INDEX orders_customer_idx ON walrus_lab_fk_lookup.orders (customer_id);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_fk_lookup'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:foreign-key-child-index-missing') THEN
+        DROP TABLE IF EXISTS walrus_lab_fk_lookup.orders;
+        DROP TABLE IF EXISTS walrus_lab_fk_lookup.customers;
+        DROP SCHEMA walrus_lab_fk_lookup;
+      END IF;
+    END;
+    $walrus$;

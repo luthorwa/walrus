@@ -1,0 +1,48 @@
+id: 46
+category: sql-correctness
+title: partitioned-index-left-invalid
+description: "Сборка секционного индекса остановилась до подключения всех частей"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_part_index;
+      COMMENT ON SCHEMA walrus_lab_part_index IS 'walrus:partitioned-index-left-invalid';
+      CREATE TABLE walrus_lab_part_index.events (n integer, code text) PARTITION BY RANGE (n);
+      CREATE TABLE walrus_lab_part_index.events_a PARTITION OF walrus_lab_part_index.events FOR VALUES FROM (0) TO (100);
+      CREATE TABLE walrus_lab_part_index.events_b PARTITION OF walrus_lab_part_index.events FOR VALUES FROM (100) TO (200);
+      CREATE INDEX events_code_idx ON ONLY walrus_lab_part_index.events (code);
+      CREATE INDEX events_a_code_idx ON walrus_lab_part_index.events_a (code);
+      CREATE INDEX events_b_code_idx ON walrus_lab_part_index.events_b (code);
+      ALTER INDEX walrus_lab_part_index.events_code_idx ATTACH PARTITION walrus_lab_part_index.events_a_code_idx;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid=to_regclass('walrus_lab_part_index.events')
+      AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid
+      WHERE i.indrelid=r.oid AND x.oid=to_regclass('walrus_lab_part_index.events_code_idx') AND i.indisvalid);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сверьте pg_index.indisvalid родительского индекса и связи дочерних индексов в pg_inherits. Достройка не требует удалить уже созданные индексы."
+- "Проверочный ремонт: ALTER INDEX walrus_lab_part_index.events_code_idx ATTACH PARTITION walrus_lab_part_index.events_b_code_idx;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_part_index'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:partitioned-index-left-invalid') THEN
+        DROP TABLE IF EXISTS walrus_lab_part_index.events;
+        DROP SCHEMA walrus_lab_part_index;
+      END IF;
+    END;
+    $walrus$;

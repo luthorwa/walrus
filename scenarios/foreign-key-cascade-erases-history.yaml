@@ -1,0 +1,48 @@
+id: 24
+category: sql-correctness
+title: foreign-key-cascade-erases-history
+description: "Удаление аккаунта каскадом удаляет историю платежей"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_delete_rule;
+      COMMENT ON SCHEMA walrus_lab_delete_rule IS 'walrus:foreign-key-cascade-erases-history';
+      CREATE TABLE walrus_lab_delete_rule.accounts (id integer PRIMARY KEY);
+      CREATE TABLE walrus_lab_delete_rule.payments (id integer PRIMARY KEY, account_id integer NOT NULL,
+        CONSTRAINT payments_account_fk FOREIGN KEY (account_id) REFERENCES walrus_lab_delete_rule.accounts(id) ON DELETE CASCADE);
+      INSERT INTO walrus_lab_delete_rule.accounts VALUES (1);
+      INSERT INTO walrus_lab_delete_rule.payments VALUES (10, 1);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid = to_regclass('walrus_lab_delete_rule.payments')
+      AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid = r.oid
+        AND c.conname = 'payments_account_fk' AND c.contype = 'f' AND c.confdeltype = 'r'
+        AND c.confrelid = to_regclass('walrus_lab_delete_rule.accounts') AND c.convalidated);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "В pg_constraint.confdeltype проверьте действие ON DELETE. Здесь политика продукта требует RESTRICT и не считает простое удаление FK ремонтом."
+- "Проверочный ремонт: ALTER TABLE walrus_lab_delete_rule.payments DROP CONSTRAINT payments_account_fk, ADD CONSTRAINT payments_account_fk FOREIGN KEY (account_id) REFERENCES walrus_lab_delete_rule.accounts(id) ON DELETE RESTRICT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_delete_rule'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:foreign-key-cascade-erases-history') THEN
+        DROP TABLE IF EXISTS walrus_lab_delete_rule.payments;
+        DROP TABLE IF EXISTS walrus_lab_delete_rule.accounts;
+        DROP SCHEMA walrus_lab_delete_rule;
+      END IF;
+    END;
+    $walrus$;

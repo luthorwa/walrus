@@ -1,0 +1,43 @@
+id: 8
+category: sql-correctness
+title: autovacuum-disabled-leaves-dead-rows
+description: "После загрузки для рабочей таблицы не вернули autovacuum"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_av_off;
+      COMMENT ON SCHEMA walrus_30_av_off IS 'walrus:autovacuum-disabled-leaves-dead-rows';
+      CREATE TABLE walrus_30_av_off.items (id integer PRIMARY KEY, label text) WITH (autovacuum_enabled=false);
+      INSERT INTO walrus_30_av_off.items SELECT i, 'old' FROM generate_series(1,5000) g(i);
+      UPDATE walrus_30_av_off.items SET label='new';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class c CROSS JOIN LATERAL pg_options_to_table(c.reloptions) o
+    WHERE c.oid=to_regclass('walrus_30_av_off.items') AND o.option_name='autovacuum_enabled' AND o.option_value IN ('false','off','0');
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите reloptions и оценку n_dead_tup. Верните штатное обслуживание; VACUUM (ANALYZE) можно выполнить отдельно."
+- "Проверочный ремонт: ALTER TABLE walrus_30_av_off.items RESET (autovacuum_enabled);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_av_off'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:autovacuum-disabled-leaves-dead-rows') THEN
+        DROP TABLE IF EXISTS walrus_30_av_off.items;
+        DROP SCHEMA walrus_30_av_off;
+      END IF;
+    END;
+    $walrus$;

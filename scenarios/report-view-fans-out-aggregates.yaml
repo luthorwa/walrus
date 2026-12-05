@@ -1,0 +1,54 @@
+id: 52
+category: sql-correctness
+title: report-view-fans-out-aggregates
+description: "Отчёт завышает суммы из-за соединения двух связей «один ко многим»"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_fanout;
+      COMMENT ON SCHEMA walrus_lab_fanout IS 'walrus:report-view-fans-out-aggregates';
+      CREATE TABLE walrus_lab_fanout.orders (id integer PRIMARY KEY);
+      CREATE TABLE walrus_lab_fanout.items (id integer PRIMARY KEY, order_id integer NOT NULL, cents integer NOT NULL);
+      CREATE TABLE walrus_lab_fanout.payments (id integer PRIMARY KEY, order_id integer NOT NULL, cents integer NOT NULL);
+      INSERT INTO walrus_lab_fanout.orders VALUES (1),(2);
+      INSERT INTO walrus_lab_fanout.items VALUES (1,1,100),(2,1,100),(3,2,70);
+      INSERT INTO walrus_lab_fanout.payments VALUES (1,1,50),(2,1,150);
+      CREATE VIEW walrus_lab_fanout.report AS SELECT o.id, coalesce(sum(i.cents),0) AS items_cents,
+        coalesce(sum(p.cents),0) AS payment_cents FROM walrus_lab_fanout.orders o
+        LEFT JOIN walrus_lab_fanout.items i ON i.order_id=o.id LEFT JOIN walrus_lab_fanout.payments p ON p.order_id=o.id GROUP BY o.id;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM walrus_lab_fanout.report r WHERE r.items_cents IS DISTINCT FROM
+      (SELECT coalesce(sum(i.cents),0) FROM walrus_lab_fanout.items i WHERE i.order_id=r.id)
+      OR r.payment_cents IS DISTINCT FROM
+      (SELECT coalesce(sum(p.cents),0) FROM walrus_lab_fanout.payments p WHERE p.order_id=r.id);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посчитайте, сколько строк получается на заказ до GROUP BY. Сведите детали и платежи по отдельности, затем соедините результаты."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_fanout.report AS WITH i AS (SELECT order_id,sum(cents) AS total FROM walrus_lab_fanout.items GROUP BY order_id), p AS (SELECT order_id,sum(cents) AS total FROM walrus_lab_fanout.payments GROUP BY order_id) SELECT o.id, coalesce(i.total,0) AS items_cents, coalesce(p.total,0) AS payment_cents FROM walrus_lab_fanout.orders o LEFT JOIN i ON i.order_id=o.id LEFT JOIN p ON p.order_id=o.id;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_fanout'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:report-view-fans-out-aggregates') THEN
+        DROP VIEW IF EXISTS walrus_lab_fanout.report;
+        DROP TABLE IF EXISTS walrus_lab_fanout.items;
+        DROP TABLE IF EXISTS walrus_lab_fanout.payments;
+        DROP TABLE IF EXISTS walrus_lab_fanout.orders;
+        DROP SCHEMA walrus_lab_fanout;
+      END IF;
+    END;
+    $walrus$;

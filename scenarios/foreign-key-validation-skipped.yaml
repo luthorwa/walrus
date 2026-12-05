@@ -1,0 +1,55 @@
+id: 26
+category: sql-correctness
+title: foreign-key-validation-skipped
+description: "Внешний ключ защищает новые записи, но старые данные не проверены"
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        CREATE SCHEMA walrus_train_fk;
+        COMMENT ON SCHEMA walrus_train_fk IS 'walrus:foreign-key-validation-skipped';
+        CREATE TABLE walrus_train_fk.customers (id integer PRIMARY KEY, name text NOT NULL);
+        CREATE TABLE walrus_train_fk.orders (id integer PRIMARY KEY, customer_id integer NOT NULL);
+        INSERT INTO walrus_train_fk.customers VALUES (1, 'Клиент 1'), (2, 'Клиент 2');
+        INSERT INTO walrus_train_fk.orders VALUES (101, 1), (102, 2), (103, 99);
+        ALTER TABLE walrus_train_fk.orders ADD CONSTRAINT orders_customer_fk
+          FOREIGN KEY (customer_id) REFERENCES walrus_train_fk.customers(id) NOT VALID;
+      END;
+      $walrus$;
+detect:
+  - type: sql
+    target: primary
+    query: |
+      SELECT count(*)
+      FROM pg_class AS r
+      WHERE r.oid = to_regclass('walrus_train_fk.orders')
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_constraint AS c
+          WHERE c.conrelid = r.oid AND c.conname = 'orders_customer_fk'
+            AND c.contype = 'f' AND c.convalidated
+            AND c.confrelid = to_regclass('walrus_train_fk.customers')
+        );
+    expect: "1"
+    poll_interval: "2s"
+    timeout: "45s"
+hints:
+  - "Проверьте pg_constraint.convalidated. Найдите заказы без клиента через LEFT JOIN по customer_id или NOT EXISTS."
+  - "В учебной исходной системе клиент 99 существует. Восстановите его как (99, 'Клиент 99') и выполните ALTER TABLE walrus_train_fk.orders VALIDATE CONSTRAINT orders_customer_fk."
+resolve:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_namespace AS n WHERE n.nspname = 'walrus_train_fk'
+            AND obj_description(n.oid, 'pg_namespace') = 'walrus:foreign-key-validation-skipped'
+        ) THEN
+          DROP TABLE IF EXISTS walrus_train_fk.orders;
+          DROP TABLE IF EXISTS walrus_train_fk.customers;
+          DROP SCHEMA walrus_train_fk;
+        END IF;
+      END;
+      $walrus$;

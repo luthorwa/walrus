@@ -1,0 +1,44 @@
+id: 6
+category: sql-correctness
+title: array-length-empty-is-null
+description: "Планировщик заданий не находит пустые списки получателей"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_array_empty;
+      COMMENT ON SCHEMA walrus_30_array_empty IS 'walrus:array-length-empty-is-null';
+      CREATE TABLE walrus_30_array_empty.jobs (id int PRIMARY KEY, recipients int[]);
+      INSERT INTO walrus_30_array_empty.jobs VALUES (1,ARRAY[]::int[]),(2,NULL),(3,ARRAY[8]);
+      CREATE VIEW walrus_30_array_empty.empty_lists AS SELECT id FROM walrus_30_array_empty.jobs WHERE array_length(recipients,1)=0;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH expected AS (SELECT id FROM walrus_30_array_empty.jobs WHERE recipients = ARRAY[]::int[])
+    SELECT count(*) FROM expected e FULL JOIN walrus_30_array_empty.empty_lists a USING(id) WHERE e.id IS NULL OR a.id IS NULL;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните array_length и cardinality для пустого массива и NULL. Не превращайте отсутствующий список в пустой без требования модели."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_array_empty.empty_lists AS SELECT id FROM walrus_30_array_empty.jobs WHERE cardinality(recipients)=0;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_array_empty'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:array-length-empty-is-null') THEN
+        DROP VIEW IF EXISTS walrus_30_array_empty.empty_lists;
+        DROP TABLE IF EXISTS walrus_30_array_empty.jobs;
+        DROP SCHEMA walrus_30_array_empty;
+      END IF;
+    END;
+    $walrus$;

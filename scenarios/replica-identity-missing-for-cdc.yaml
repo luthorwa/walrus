@@ -1,0 +1,48 @@
+id: 51
+category: sql-correctness
+title: replica-identity-missing-for-cdc
+description: "Изменения строк не работают после добавления таблицы в CDC"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_pub_ident;
+      COMMENT ON SCHEMA walrus_lab_pub_ident IS 'walrus:replica-identity-missing-for-cdc';
+      CREATE TABLE walrus_lab_pub_ident.items (external_id integer NOT NULL UNIQUE, state text NOT NULL);
+      INSERT INTO walrus_lab_pub_ident.items VALUES (1, 'open');
+      CREATE PUBLICATION walrus_lab_pub_ident_pub FOR TABLE walrus_lab_pub_ident.items;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid = to_regclass('walrus_lab_pub_ident.items')
+      AND EXISTS (SELECT 1 FROM pg_publication_tables t JOIN pg_publication p USING (pubname)
+          WHERE t.pubname='walrus_lab_pub_ident_pub' AND t.schemaname='walrus_lab_pub_ident' AND t.tablename='items' AND (p.pubupdate OR p.pubdelete))
+      AND NOT (r.relreplident = 'f'
+        OR (r.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=r.oid AND i.indisprimary AND i.indisvalid))
+        OR (r.relreplident = 'i' AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=r.oid AND i.indisreplident AND i.indisvalid)));
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте relreplident, типы операций публикации и готовый уникальный индекс по NOT NULL столбцу."
+- "Проверочный ремонт: ALTER TABLE walrus_lab_pub_ident.items REPLICA IDENTITY USING INDEX items_external_id_key;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_pub_ident'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:replica-identity-missing-for-cdc') THEN
+        DROP PUBLICATION IF EXISTS walrus_lab_pub_ident_pub;
+        DROP TABLE IF EXISTS walrus_lab_pub_ident.items;
+        DROP SCHEMA walrus_lab_pub_ident;
+      END IF;
+    END;
+    $walrus$;

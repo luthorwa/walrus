@@ -1,0 +1,46 @@
+id: 20
+category: sql-correctness
+title: end-of-day-filter-excludes-fraction
+description: "Суточный отчёт теряет операции последней дробной секунды"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_day_range;
+      COMMENT ON SCHEMA walrus_lab_day_range IS 'walrus:end-of-day-filter-excludes-fraction';
+      CREATE TABLE walrus_lab_day_range.events (id integer PRIMARY KEY, happened_at timestamp NOT NULL);
+      INSERT INTO walrus_lab_day_range.events VALUES (1,'2026-02-01 10:00'),(2,'2026-02-01 23:59:59.500'),(3,'2026-02-02 00:00');
+      CREATE VIEW walrus_lab_day_range.daily AS SELECT id FROM walrus_lab_day_range.events
+        WHERE happened_at BETWEEN TIMESTAMP '2026-02-01 00:00' AND TIMESTAMP '2026-02-01 23:59:59';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH expected AS (SELECT id FROM walrus_lab_day_range.events WHERE happened_at >= TIMESTAMP '2026-02-01'
+                     AND happened_at < TIMESTAMP '2026-02-02')
+    SELECT count(*) FROM expected e FULL JOIN walrus_lab_day_range.daily a USING (id) WHERE e.id IS NULL OR a.id IS NULL;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Используйте полуоткрытый интервал [начало суток, начало следующих). Проверьте доли секунды и запись ровно в полночь."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_day_range.daily AS SELECT id FROM walrus_lab_day_range.events WHERE happened_at >= TIMESTAMP '2026-02-01' AND happened_at < TIMESTAMP '2026-02-02';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_day_range'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:end-of-day-filter-excludes-fraction') THEN
+        DROP VIEW IF EXISTS walrus_lab_day_range.daily;
+        DROP TABLE IF EXISTS walrus_lab_day_range.events;
+        DROP SCHEMA walrus_lab_day_range;
+      END IF;
+    END;
+    $walrus$;

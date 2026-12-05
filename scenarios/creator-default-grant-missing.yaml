@@ -1,0 +1,57 @@
+id: 14
+category: sql-correctness
+title: creator-default-grant-missing
+description: "После смены владельца миграций новая таблица недоступна на чтение"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_acl_creator;
+      COMMENT ON SCHEMA walrus_30_acl_creator IS 'walrus:creator-default-grant-missing';
+      CREATE ROLE walrus_30_acl_creator_client NOLOGIN;
+      CREATE ROLE walrus_30_acl_creator_maker NOLOGIN;
+      GRANT USAGE ON SCHEMA walrus_30_acl_creator TO walrus_30_acl_creator_client;
+      GRANT CREATE ON SCHEMA walrus_30_acl_creator TO walrus_30_acl_creator_maker;
+      CREATE TABLE walrus_30_acl_creator.old_data (id integer);
+      GRANT SELECT ON walrus_30_acl_creator.old_data TO walrus_30_acl_creator_client;
+      SET LOCAL ROLE walrus_30_acl_creator_maker;
+      CREATE TABLE walrus_30_acl_creator.new_data (id integer);
+      RESET ROLE;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN NOT has_table_privilege('walrus_30_acl_creator_client','walrus_30_acl_creator.new_data','SELECT') OR NOT EXISTS (
+      SELECT FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+      WHERE d.defaclrole=to_regrole('walrus_30_acl_creator_maker') AND d.defaclnamespace=to_regnamespace('walrus_30_acl_creator')
+        AND d.defaclobjtype='r' AND a.grantee=to_regrole('walrus_30_acl_creator_client') AND a.privilege_type='SELECT') THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте ACL новой таблицы и default privileges именно создателя. Исправление для будущих таблиц уже созданную таблицу не чинит."
+- "Проверочный ремонт: GRANT SELECT ON walrus_30_acl_creator.new_data TO walrus_30_acl_creator_client; ALTER DEFAULT PRIVILEGES FOR ROLE walrus_30_acl_creator_maker IN SCHEMA walrus_30_acl_creator GRANT SELECT ON TABLES TO walrus_30_acl_creator_client;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_acl_creator'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:creator-default-grant-missing') THEN
+        ALTER DEFAULT PRIVILEGES FOR ROLE walrus_30_acl_creator_maker IN SCHEMA walrus_30_acl_creator REVOKE SELECT ON TABLES FROM walrus_30_acl_creator_client;
+        DROP TABLE IF EXISTS walrus_30_acl_creator.new_data;
+        DROP TABLE IF EXISTS walrus_30_acl_creator.old_data;
+        REVOKE USAGE ON SCHEMA walrus_30_acl_creator FROM walrus_30_acl_creator_client;
+        REVOKE CREATE ON SCHEMA walrus_30_acl_creator FROM walrus_30_acl_creator_maker;
+        DROP ROLE IF EXISTS walrus_30_acl_creator_maker;
+        DROP ROLE IF EXISTS walrus_30_acl_creator_client;
+        DROP SCHEMA walrus_30_acl_creator;
+      END IF;
+    END;
+    $walrus$;

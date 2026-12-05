@@ -1,0 +1,67 @@
+id: 45
+category: sql-correctness
+title: partition-parent-missing-stats
+description: "После загрузки секций у родительской таблицы нет статистики"
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        CREATE SCHEMA walrus_train_plan_stats;
+        COMMENT ON SCHEMA walrus_train_plan_stats IS 'walrus:partition-parent-missing-stats';
+        CREATE TABLE walrus_train_plan_stats.events (
+          batch_id integer NOT NULL,
+          status text NOT NULL
+        ) PARTITION BY RANGE (batch_id);
+        CREATE TABLE walrus_train_plan_stats.events_lo
+          PARTITION OF walrus_train_plan_stats.events FOR VALUES FROM (1) TO (10001);
+        CREATE TABLE walrus_train_plan_stats.events_hi
+          PARTITION OF walrus_train_plan_stats.events FOR VALUES FROM (10001) TO (20001);
+        INSERT INTO walrus_train_plan_stats.events (batch_id, status)
+        SELECT i, CASE WHEN i % 1000 = 0 THEN 'pending' ELSE 'done' END
+        FROM generate_series(1, 20000) AS g(i);
+        ANALYZE walrus_train_plan_stats.events_lo;
+        ANALYZE walrus_train_plan_stats.events_hi;
+      END;
+      $walrus$;
+  - type: sql
+    target: primary
+    query: |
+      SELECT count(*) FROM (
+        SELECT status FROM walrus_train_plan_stats.events GROUP BY status
+      ) AS states;
+detect:
+  - type: sql
+    target: primary
+    query: |
+      SELECT count(*)
+      FROM pg_class AS c
+      WHERE c.oid = to_regclass('walrus_train_plan_stats.events')
+        AND c.relkind = 'p'
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_stats AS s
+          WHERE s.schemaname = 'walrus_train_plan_stats'
+            AND s.tablename = 'events' AND s.attname = 'status' AND s.inherited
+        );
+    expect: "1"
+    poll_interval: "2s"
+    timeout: "45s"
+hints:
+  - "Сравните pg_stats для родительской таблицы и обеих секций. У родителя ищите inherited = true."
+  - "Найдите контрольный SELECT в pg_stat_statements и сравните rows и actual rows на узле группировки в EXPLAIN (ANALYZE, BUFFERS). Исправление: ANALYZE walrus_train_plan_stats.events, а не только ANALYZE секций."
+resolve:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_namespace AS n WHERE n.nspname = 'walrus_train_plan_stats'
+            AND obj_description(n.oid, 'pg_namespace') = 'walrus:partition-parent-missing-stats'
+        ) THEN
+          DROP TABLE IF EXISTS walrus_train_plan_stats.events;
+          DROP SCHEMA walrus_train_plan_stats;
+        END IF;
+      END;
+      $walrus$;

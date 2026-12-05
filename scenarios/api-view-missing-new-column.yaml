@@ -1,0 +1,46 @@
+id: 5
+category: sql-correctness
+title: api-view-missing-new-column
+description: "Добавленный столбец не появился в API-представлении"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_view_cols;
+      COMMENT ON SCHEMA walrus_lab_view_cols IS 'walrus:api-view-missing-new-column';
+      CREATE TABLE walrus_lab_view_cols.items (id integer PRIMARY KEY, name text NOT NULL);
+      INSERT INTO walrus_lab_view_cols.items VALUES (1, 'пример');
+      CREATE VIEW walrus_lab_view_cols.api_items AS SELECT * FROM walrus_lab_view_cols.items;
+      ALTER TABLE walrus_lab_view_cols.items ADD COLUMN category text NOT NULL DEFAULT 'basic';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class v WHERE v.oid = to_regclass('walrus_lab_view_cols.api_items')
+    AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = v.oid
+                     AND a.attname = 'category' AND a.attnum > 0 AND NOT a.attisdropped);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните колонки представления и таблицы. Для CREATE OR REPLACE VIEW сохраните существующие поля на своих позициях и добавьте новое в конец."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_view_cols.api_items AS SELECT id, name, category FROM walrus_lab_view_cols.items;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_view_cols'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:api-view-missing-new-column') THEN
+        DROP VIEW IF EXISTS walrus_lab_view_cols.api_items;
+        DROP TABLE IF EXISTS walrus_lab_view_cols.items;
+        DROP SCHEMA walrus_lab_view_cols;
+      END IF;
+    END;
+    $walrus$;

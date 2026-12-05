@@ -1,0 +1,45 @@
+id: 29
+category: sql-correctness
+title: integer-byte-counter-outgrows-column
+description: "Загрузка большого файла переполняет счётчик байтов"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_byte_counter;
+      COMMENT ON SCHEMA walrus_30_byte_counter IS 'walrus:integer-byte-counter-outgrows-column';
+      CREATE TABLE walrus_30_byte_counter.files (id int PRIMARY KEY, bytes integer NOT NULL CHECK (bytes>=0));
+      CREATE TABLE walrus_30_byte_counter.incoming (id int PRIMARY KEY, bytes bigint NOT NULL CHECK (bytes>=0));
+      INSERT INTO walrus_30_byte_counter.files VALUES (1,1073741824);
+      INSERT INTO walrus_30_byte_counter.incoming VALUES (2,3221225472);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_attribute a WHERE a.attrelid=to_regclass('walrus_30_byte_counter.files') AND a.attname='bytes'
+      AND a.atttypid='int4'::regtype AND EXISTS (SELECT FROM walrus_30_byte_counter.incoming WHERE bytes>2147483647);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сверьте единицы измерения и типы DEFAULT, CHECK и клиента. На рабочей большой таблице смена типа может потребовать отдельного плана миграции."
+- "Проверочный ремонт: ALTER TABLE walrus_30_byte_counter.files ALTER COLUMN bytes TYPE bigint;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_byte_counter'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:integer-byte-counter-outgrows-column') THEN
+        DROP TABLE IF EXISTS walrus_30_byte_counter.incoming;
+        DROP TABLE IF EXISTS walrus_30_byte_counter.files;
+        DROP SCHEMA walrus_30_byte_counter;
+      END IF;
+    END;
+    $walrus$;

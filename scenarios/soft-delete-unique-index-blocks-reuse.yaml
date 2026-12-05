@@ -1,0 +1,47 @@
+id: 54
+category: sql-correctness
+title: soft-delete-unique-index-blocks-reuse
+description: "После мягкого удаления нельзя переиспользовать имя пользователя"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_soft_unique;
+      COMMENT ON SCHEMA walrus_lab_soft_unique IS 'walrus:soft-delete-unique-index-blocks-reuse';
+      CREATE TABLE walrus_lab_soft_unique.profiles (id integer PRIMARY KEY, handle text NOT NULL, deleted_at timestamptz,
+         CONSTRAINT profiles_handle_unique UNIQUE(handle));
+      INSERT INTO walrus_lab_soft_unique.profiles VALUES (1,'editor',TIMESTAMPTZ '2026-01-05 00:00+00'), (2,'active',NULL);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_attribute a WHERE a.attrelid=to_regclass('walrus_lab_soft_unique.profiles') AND a.attname='handle'
+      AND (EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisunique AND i.indisvalid
+          AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum AND i.indpred IS NULL)
+        OR NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisunique AND i.indisvalid
+          AND i.indimmediate AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum
+          AND pg_get_expr(i.indpred,i.indrelid) IN ('(deleted_at IS NULL)','deleted_at IS NULL')));
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте, где именно должна действовать уникальность. Сначала установите частичный UNIQUE-индекс на активные строки, затем уберите старое ограничение."
+- "Проверочный ремонт: BEGIN; CREATE UNIQUE INDEX profiles_active_handle_uk ON walrus_lab_soft_unique.profiles(handle) WHERE deleted_at IS NULL; ALTER TABLE walrus_lab_soft_unique.profiles DROP CONSTRAINT profiles_handle_unique; COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_soft_unique'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:soft-delete-unique-index-blocks-reuse') THEN
+        DROP TABLE IF EXISTS walrus_lab_soft_unique.profiles;
+        DROP SCHEMA walrus_lab_soft_unique;
+      END IF;
+    END;
+    $walrus$;

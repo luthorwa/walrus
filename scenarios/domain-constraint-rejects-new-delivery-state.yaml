@@ -1,0 +1,51 @@
+id: 18
+category: sql-correctness
+title: domain-constraint-rejects-new-delivery-state
+description: "Справочник состояний домена не учитывает новый статус приложения"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_domain_check;
+      COMMENT ON SCHEMA walrus_30_domain_check IS 'walrus:domain-constraint-rejects-new-delivery-state';
+      CREATE DOMAIN walrus_30_domain_check.delivery_state AS text CONSTRAINT delivery_state_allowed
+        CHECK (VALUE IN ('queued','sent'));
+      CREATE TABLE walrus_30_domain_check.deliveries(id int PRIMARY KEY,state walrus_30_domain_check.delivery_state NOT NULL);
+      INSERT INTO walrus_30_domain_check.deliveries VALUES(1,'sent');
+      CREATE FUNCTION walrus_30_domain_check.accepts_returned() RETURNS boolean LANGUAGE plpgsql AS $f$
+      BEGIN
+        PERFORM cast('returned' AS walrus_30_domain_check.delivery_state);
+        RETURN true;
+      EXCEPTION WHEN check_violation THEN RETURN false;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_30_domain_check.accepts_returned() THEN 0 ELSE 1 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите тип столбца, а затем pg_constraint.contypid. Добавьте новый статус в домен и сохраните ограничения на остальные значения."
+- "Проверочный ремонт: ALTER DOMAIN walrus_30_domain_check.delivery_state DROP CONSTRAINT delivery_state_allowed; ALTER DOMAIN walrus_30_domain_check.delivery_state ADD CONSTRAINT delivery_state_allowed CHECK (VALUE IN ('queued','sent','returned'));"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_domain_check'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:domain-constraint-rejects-new-delivery-state') THEN
+        DROP FUNCTION IF EXISTS walrus_30_domain_check.accepts_returned();
+        DROP TABLE IF EXISTS walrus_30_domain_check.deliveries;
+        DROP DOMAIN IF EXISTS walrus_30_domain_check.delivery_state;
+        DROP SCHEMA walrus_30_domain_check;
+      END IF;
+    END;
+    $walrus$;

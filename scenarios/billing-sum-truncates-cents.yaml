@@ -1,0 +1,44 @@
+id: 10
+category: sql-correctness
+title: billing-sum-truncates-cents
+description: "Финансовый отчёт теряет копейки при целочисленном делении"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_money_math;
+      COMMENT ON SCHEMA walrus_lab_money_math IS 'walrus:billing-sum-truncates-cents';
+      CREATE TABLE walrus_lab_money_math.payments (id integer PRIMARY KEY, amount_kopecks integer NOT NULL);
+      INSERT INTO walrus_lab_money_math.payments VALUES (1,199),(2,250);
+      CREATE VIEW walrus_lab_money_math.report AS SELECT (sum(amount_kopecks) / 100)::numeric AS amount_rub FROM walrus_lab_money_math.payments;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT amount_rub FROM walrus_lab_money_math.report) IS DISTINCT FROM
+      (SELECT sum(amount_kopecks)::numeric / 100 FROM walrus_lab_money_math.payments) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите типы операндов до деления. Приведение к numeric после / уже не восстанавливает отрезанную дробь."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_money_math.report AS SELECT sum(amount_kopecks)::numeric / 100 AS amount_rub FROM walrus_lab_money_math.payments;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_money_math'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:billing-sum-truncates-cents') THEN
+        DROP VIEW IF EXISTS walrus_lab_money_math.report;
+        DROP TABLE IF EXISTS walrus_lab_money_math.payments;
+        DROP SCHEMA walrus_lab_money_math;
+      END IF;
+    END;
+    $walrus$;

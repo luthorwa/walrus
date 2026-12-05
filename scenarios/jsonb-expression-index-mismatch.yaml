@@ -1,0 +1,47 @@
+id: 31
+category: sql-correctness
+title: jsonb-expression-index-mismatch
+description: "Индекс есть, но не подходит запросу по полю JSONB"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_json_index;
+      COMMENT ON SCHEMA walrus_lab_json_index IS 'walrus:jsonb-expression-index-mismatch';
+      CREATE TABLE walrus_lab_json_index.events (id integer PRIMARY KEY, payload jsonb NOT NULL);
+      INSERT INTO walrus_lab_json_index.events SELECT i,jsonb_build_object('tenant',i::text) FROM generate_series(1,10000) AS g(i);
+      CREATE INDEX events_tenant_json_idx ON walrus_lab_json_index.events ((payload -> 'tenant'));
+      ANALYZE walrus_lab_json_index.events;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid = to_regclass('walrus_lab_json_index.events')
+      AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid=i.indexrelid
+      JOIN pg_am am ON am.oid=x.relam WHERE i.indrelid=r.oid AND am.amname='btree'
+        AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indkey[0]=0
+        AND pg_get_indexdef(i.indexrelid, 1, false) IN ('((payload ->> ''tenant''::text))', '(payload ->> ''tenant''::text)', 'payload ->> ''tenant''::text'));
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните pg_get_indexdef индексного выражения с условием payload ->> 'tenant' = '100' в EXPLAIN."
+- "Проверочный ремонт: CREATE INDEX events_tenant_text_idx ON walrus_lab_json_index.events ((payload ->> 'tenant'));"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_json_index'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:jsonb-expression-index-mismatch') THEN
+        DROP TABLE IF EXISTS walrus_lab_json_index.events;
+        DROP SCHEMA walrus_lab_json_index;
+      END IF;
+    END;
+    $walrus$;

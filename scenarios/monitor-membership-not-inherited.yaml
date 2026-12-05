@@ -1,0 +1,43 @@
+id: 37
+category: sql-correctness
+title: monitor-membership-not-inherited
+description: "У сборщика метрик есть членство, но права мониторинга не наследуются"
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        CREATE ROLE walrus_train_metrics_reader NOLOGIN;
+        COMMENT ON ROLE walrus_train_metrics_reader IS 'walrus:monitor-membership-not-inherited';
+        GRANT pg_monitor TO walrus_train_metrics_reader WITH INHERIT FALSE;
+      END;
+      $walrus$;
+detect:
+  - type: sql
+    target: primary
+    query: |
+      SELECT count(*)
+      FROM pg_roles AS r
+      WHERE r.rolname = 'walrus_train_metrics_reader'
+        AND NOT pg_has_role(r.oid, 'pg_read_all_stats'::regrole, 'USAGE');
+    expect: "1"
+    poll_interval: "2s"
+    timeout: "45s"
+hints:
+  - "Проверьте pg_auth_members.inherit_option для гранта pg_monitor. Членство и возможность пользоваться правами без SET ROLE — разные вещи."
+  - "GRANT pg_monitor TO walrus_train_metrics_reader WITH INHERIT TRUE; затем проверьте pg_has_role('walrus_train_metrics_reader', 'pg_read_all_stats', 'USAGE')."
+resolve:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_roles AS r WHERE r.rolname = 'walrus_train_metrics_reader'
+            AND shobj_description(r.oid, 'pg_authid') = 'walrus:monitor-membership-not-inherited'
+        ) THEN
+          DROP ROLE walrus_train_metrics_reader;
+        END IF;
+      END;
+      $walrus$;

@@ -1,0 +1,53 @@
+id: 50
+category: sql-correctness
+title: regexp-check-with-trailing-garbage
+description: "Проверка формата пропускает строки с мусором после кода"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_regex_check;
+      COMMENT ON SCHEMA walrus_30_regex_check IS 'walrus:regexp-check-with-trailing-garbage';
+      CREATE TABLE walrus_30_regex_check.warehouses (id int PRIMARY KEY, code text NOT NULL,
+           CONSTRAINT code_fmt CHECK (code COLLATE "C" ~ '^[A-Z]{2}-[0-9]{3}'));
+      INSERT INTO walrus_30_regex_check.warehouses VALUES (1,'AB-123'),(2,'CD-456-copy');
+      CREATE FUNCTION walrus_30_regex_check.allows_garbage() RETURNS boolean LANGUAGE plpgsql AS $f$
+      BEGIN
+        BEGIN
+          INSERT INTO walrus_30_regex_check.warehouses VALUES(-1,'ZZ-999-test');
+          RAISE SQLSTATE 'W0030' USING MESSAGE = 'rollback the probe';
+        EXCEPTION WHEN check_violation THEN RETURN false;
+                   WHEN SQLSTATE 'W0030' THEN RETURN true;
+        END;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (SELECT FROM walrus_30_regex_check.warehouses WHERE code COLLATE "C" !~ '^[A-Z]{2}-[0-9]{3}$')
+      OR walrus_30_regex_check.allows_garbage() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте начало и конец выражения. По учебному справочнику канонический код строки 2 — CD-456."
+- "Проверочный ремонт: BEGIN; ALTER TABLE walrus_30_regex_check.warehouses DROP CONSTRAINT code_fmt; UPDATE walrus_30_regex_check.warehouses SET code='CD-456' WHERE id=2; ALTER TABLE walrus_30_regex_check.warehouses ADD CONSTRAINT code_fmt CHECK (code COLLATE \"C\" ~ '^[A-Z]{2}-[0-9]{3}$'); COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_regex_check'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:regexp-check-with-trailing-garbage') THEN
+        DROP FUNCTION IF EXISTS walrus_30_regex_check.allows_garbage();
+        DROP TABLE IF EXISTS walrus_30_regex_check.warehouses;
+        DROP SCHEMA walrus_30_regex_check;
+      END IF;
+    END;
+    $walrus$;

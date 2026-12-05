@@ -1,0 +1,58 @@
+id: 41
+category: sql-correctness
+title: optimistic-update-misses-version-condition
+description: "Сохранение устаревшей формы затирает более новое изменение"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_optimistic;
+      COMMENT ON SCHEMA walrus_30_optimistic IS 'walrus:optimistic-update-misses-version-condition';
+      CREATE TABLE walrus_30_optimistic.docs(id int PRIMARY KEY, revision int NOT NULL, body text NOT NULL);
+      INSERT INTO walrus_30_optimistic.docs VALUES(1,2,'current');
+      CREATE FUNCTION walrus_30_optimistic.save(p_id int,p_expected int,p_body text) RETURNS boolean LANGUAGE sql AS $f$
+        WITH edited AS (UPDATE walrus_30_optimistic.docs SET revision=revision+1,body=p_body WHERE id=p_id RETURNING 1)
+        SELECT EXISTS(SELECT FROM edited)
+      $f$;
+      CREATE FUNCTION walrus_30_optimistic.accepts_stale() RETURNS boolean LANGUAGE plpgsql AS $f$
+      DECLARE first_editor boolean; second_editor boolean;
+      BEGIN
+        BEGIN
+          INSERT INTO walrus_30_optimistic.docs VALUES(-1,1,'original');
+          first_editor := walrus_30_optimistic.save(-1,1,'first');
+          second_editor := walrus_30_optimistic.save(-1,1,'second');
+          RAISE SQLSTATE 'W0032' USING MESSAGE = 'rollback the probe';
+        EXCEPTION WHEN SQLSTATE 'W0032' THEN RETURN NOT first_editor OR second_editor;
+        END;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_30_optimistic.accepts_stale() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните WHERE с передаваемой версией. При конфликте интерфейс должен перечитать актуальную запись, а не считать false успехом."
+- "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_30_optimistic.save(p_id int,p_expected int,p_body text) RETURNS boolean LANGUAGE sql AS $f$ WITH edited AS (UPDATE walrus_30_optimistic.docs SET revision=revision+1,body=p_body WHERE id=p_id AND revision=p_expected RETURNING 1) SELECT EXISTS(SELECT FROM edited) $f$;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_optimistic'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:optimistic-update-misses-version-condition') THEN
+        DROP FUNCTION IF EXISTS walrus_30_optimistic.accepts_stale();
+        DROP FUNCTION IF EXISTS walrus_30_optimistic.save(integer,integer,text);
+        DROP TABLE IF EXISTS walrus_30_optimistic.docs;
+        DROP SCHEMA walrus_30_optimistic;
+      END IF;
+    END;
+    $walrus$;

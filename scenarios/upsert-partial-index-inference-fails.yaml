@@ -1,0 +1,56 @@
+id: 62
+category: sql-correctness
+title: upsert-partial-index-inference-fails
+description: "UPSERT перестал находить уникальный индекс после перехода на частичную уникальность"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_upsert_pred;
+      COMMENT ON SCHEMA walrus_30_upsert_pred IS 'walrus:upsert-partial-index-inference-fails';
+      CREATE TABLE walrus_30_upsert_pred.jobs (task_key text NOT NULL, active boolean NOT NULL, payload text NOT NULL);
+      CREATE UNIQUE INDEX jobs_active_uk ON walrus_30_upsert_pred.jobs(task_key) WHERE active;
+      INSERT INTO walrus_30_upsert_pred.jobs VALUES ('sync',true,'old'),('sync',false,'archive');
+      CREATE FUNCTION walrus_30_upsert_pred.put(k text,v text) RETURNS void LANGUAGE sql AS $f$
+        INSERT INTO walrus_30_upsert_pred.jobs VALUES(k,true,v) ON CONFLICT(task_key) DO UPDATE SET payload=EXCLUDED.payload
+      $f$;
+      CREATE FUNCTION walrus_30_upsert_pred.bad_conflict_target() RETURNS boolean LANGUAGE plpgsql AS $f$
+      BEGIN
+        BEGIN
+          PERFORM walrus_30_upsert_pred.put('sync','probe');
+          RAISE SQLSTATE 'W0031' USING MESSAGE = 'rollback the probe';
+        EXCEPTION WHEN SQLSTATE '42P10' THEN RETURN true;
+                   WHEN SQLSTATE 'W0031' THEN RETURN false;
+        END;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_30_upsert_pred.bad_conflict_target() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сопоставьте предикат arbiter-индекса и conflict target. По условию поведение активных и архивных строк должно сохраниться."
+- "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_30_upsert_pred.put(k text,v text) RETURNS void LANGUAGE sql AS $f$ INSERT INTO walrus_30_upsert_pred.jobs VALUES(k,true,v) ON CONFLICT(task_key) WHERE active DO UPDATE SET payload=EXCLUDED.payload $f$;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_upsert_pred'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:upsert-partial-index-inference-fails') THEN
+        DROP FUNCTION IF EXISTS walrus_30_upsert_pred.bad_conflict_target();
+        DROP FUNCTION IF EXISTS walrus_30_upsert_pred.put(text,text);
+        DROP TABLE IF EXISTS walrus_30_upsert_pred.jobs;
+        DROP SCHEMA walrus_30_upsert_pred;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,47 @@
+id: 13
+category: sql-correctness
+title: composite-fk-match-simple-skips-partial-null
+description: "Составная ссылка приняла половину идентификатора"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_fk_match;
+      COMMENT ON SCHEMA walrus_30_fk_match IS 'walrus:composite-fk-match-simple-skips-partial-null';
+      CREATE TABLE walrus_30_fk_match.parent (region int, number int, PRIMARY KEY(region,number));
+      CREATE TABLE walrus_30_fk_match.child (id int PRIMARY KEY, region int, number int,
+        CONSTRAINT child_ref FOREIGN KEY(region,number) REFERENCES walrus_30_fk_match.parent(region,number));
+      INSERT INTO walrus_30_fk_match.parent VALUES (1,9);
+      INSERT INTO walrus_30_fk_match.child VALUES (1,1,NULL),(2,NULL,NULL),(3,1,9);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (SELECT FROM walrus_30_fk_match.child WHERE (region IS NULL) <> (number IS NULL))
+      OR NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('walrus_30_fk_match.child') AND conname='child_ref'
+                    AND contype='f' AND confmatchtype='f' AND convalidated) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Найдите смешанные NULL и проверьте confmatchtype. Для учебной записи 1 источник подтверждает номер 9."
+- "Проверочный ремонт: BEGIN; UPDATE walrus_30_fk_match.child SET number=9 WHERE id=1 AND region=1 AND number IS NULL; ALTER TABLE walrus_30_fk_match.child DROP CONSTRAINT child_ref, ADD CONSTRAINT child_ref FOREIGN KEY(region,number) REFERENCES walrus_30_fk_match.parent(region,number) MATCH FULL; COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_fk_match'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:composite-fk-match-simple-skips-partial-null') THEN
+        DROP TABLE IF EXISTS walrus_30_fk_match.child;
+        DROP TABLE IF EXISTS walrus_30_fk_match.parent;
+        DROP SCHEMA walrus_30_fk_match;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,49 @@
+id: 22
+category: sql-correctness
+title: exclusion-constraint-missing-allows-overlap
+description: "Календарь принимает пересекающиеся бронирования одного ресурса"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_range_overlap;
+      COMMENT ON SCHEMA walrus_lab_range_overlap IS 'walrus:exclusion-constraint-missing-allows-overlap';
+      CREATE TABLE walrus_lab_range_overlap.bookings (id integer PRIMARY KEY, slot tsrange NOT NULL CHECK (NOT isempty(slot)));
+      INSERT INTO walrus_lab_range_overlap.bookings VALUES
+        (1, tsrange('2026-01-10 09:00','2026-01-10 10:00','[)')),
+        (2, tsrange('2026-01-10 09:30','2026-01-10 10:30','[)')),
+        (3, tsrange('2026-01-10 10:00','2026-01-10 11:00','[)'));
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_class r WHERE r.oid=to_regclass('walrus_lab_range_overlap.bookings')
+      AND (EXISTS (SELECT 1 FROM walrus_lab_range_overlap.bookings a JOIN walrus_lab_range_overlap.bookings b ON a.id<b.id AND a.slot && b.slot)
+        OR NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conrelid=r.oid AND c.contype='x'
+                      AND c.conname='bookings_no_overlap' AND c.convalidated
+                      AND c.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=r.oid AND attname='slot')]
+                      AND c.conexclop=ARRAY['&&(anyrange,anyrange)'::regoperator::oid]));
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "По учебной сверке бронирование 2 было отменено: удалите его. Пограничные бронирования 1 и 3 не пересекаются; защитите таблицу EXCLUDE USING gist."
+- "Проверочный ремонт: BEGIN; ALTER TABLE walrus_lab_range_overlap.bookings DROP CONSTRAINT IF EXISTS bookings_no_overlap; DELETE FROM walrus_lab_range_overlap.bookings WHERE id=2; ALTER TABLE walrus_lab_range_overlap.bookings ADD CONSTRAINT bookings_no_overlap EXCLUDE USING gist (slot WITH &&); COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_range_overlap'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:exclusion-constraint-missing-allows-overlap') THEN
+        DROP TABLE IF EXISTS walrus_lab_range_overlap.bookings;
+        DROP SCHEMA walrus_lab_range_overlap;
+      END IF;
+    END;
+    $walrus$;

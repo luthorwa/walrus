@@ -1,0 +1,47 @@
+id: 35
+category: sql-correctness
+title: materialized-cte-prevents-filter-pushdown
+description: "Фильтр не проталкивается через принудительно материализованный CTE"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_cte_fence;
+      COMMENT ON SCHEMA walrus_30_cte_fence IS 'walrus:materialized-cte-prevents-filter-pushdown';
+      CREATE TABLE walrus_30_cte_fence.items (id integer PRIMARY KEY, label text NOT NULL);
+      INSERT INTO walrus_30_cte_fence.items SELECT i, md5(i::text) FROM generate_series(1,10000) g(i);
+      ANALYZE walrus_30_cte_fence.items;
+      CREATE VIEW walrus_30_cte_fence.one_item AS WITH source AS MATERIALIZED (SELECT * FROM walrus_30_cte_fence.items) SELECT label FROM source WHERE id=42;
+      CREATE FUNCTION walrus_30_cte_fence.show_plan() RETURNS jsonb LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb; BEGIN EXECUTE 'EXPLAIN (FORMAT JSON) SELECT * FROM walrus_30_cte_fence.one_item' INTO p; RETURN p; END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN jsonb_path_exists(walrus_30_cte_fence.show_plan(), '$.** ? (@."Node Type" == "CTE Scan")') THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Найдите CTE Scan и фильтр в EXPLAIN. В этой задаче CTE используется один раз и не содержит побочных эффектов."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_cte_fence.one_item AS WITH source AS NOT MATERIALIZED (SELECT * FROM walrus_30_cte_fence.items) SELECT label FROM source WHERE id=42;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_cte_fence'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:materialized-cte-prevents-filter-pushdown') THEN
+        DROP FUNCTION IF EXISTS walrus_30_cte_fence.show_plan();
+        DROP VIEW IF EXISTS walrus_30_cte_fence.one_item;
+        DROP TABLE IF EXISTS walrus_30_cte_fence.items;
+        DROP SCHEMA walrus_30_cte_fence;
+      END IF;
+    END;
+    $walrus$;

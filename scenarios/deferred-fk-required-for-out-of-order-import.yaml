@@ -1,0 +1,44 @@
+id: 16
+category: sql-correctness
+title: deferred-fk-required-for-out-of-order-import
+description: "Загрузка дочерних строк раньше родительских падает в одной транзакции"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_fk_order;
+      COMMENT ON SCHEMA walrus_30_fk_order IS 'walrus:deferred-fk-required-for-out-of-order-import';
+      CREATE TABLE walrus_30_fk_order.parent (id int PRIMARY KEY);
+      CREATE TABLE walrus_30_fk_order.child (id int PRIMARY KEY, parent_id int NOT NULL,
+          CONSTRAINT child_ref FOREIGN KEY(parent_id) REFERENCES walrus_30_fk_order.parent(id));
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('walrus_30_fk_order.child') AND conname='child_ref'
+       AND contype='f' AND NOT (condeferrable AND condeferred);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте condeferrable и condeferred. Контракт учебного импортёра не предусматривает отдельный SET CONSTRAINTS."
+- "Проверочный ремонт: ALTER TABLE walrus_30_fk_order.child ALTER CONSTRAINT child_ref DEFERRABLE INITIALLY DEFERRED;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_fk_order'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:deferred-fk-required-for-out-of-order-import') THEN
+        DROP TABLE IF EXISTS walrus_30_fk_order.child;
+        DROP TABLE IF EXISTS walrus_30_fk_order.parent;
+        DROP SCHEMA walrus_30_fk_order;
+      END IF;
+    END;
+    $walrus$;

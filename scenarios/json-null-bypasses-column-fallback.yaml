@@ -1,0 +1,44 @@
+id: 30
+category: sql-correctness
+title: json-null-bypasses-column-fallback
+description: "JSON null попадает в отчёт вместо подстановки резервного значения"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_json_null;
+      COMMENT ON SCHEMA walrus_30_json_null IS 'walrus:json-null-bypasses-column-fallback';
+      CREATE TABLE walrus_30_json_null.events (id int PRIMARY KEY, doc jsonb NOT NULL);
+      INSERT INTO walrus_30_json_null.events VALUES (1,'{}'),(2,'{"state":null}'),(3,'{"state":"ok"}');
+      CREATE VIEW walrus_30_json_null.states AS SELECT id,coalesce(doc->'state','"unknown"'::jsonb) AS state FROM walrus_30_json_null.events;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM walrus_30_json_null.states s JOIN walrus_30_json_null.events e USING(id)
+    WHERE s.state IS DISTINCT FROM to_jsonb(coalesce(e.doc->>'state','unknown'));
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните результаты -> и ->> для отсутствующего ключа и для явного JSON null. Тип выходного столбца должен остаться jsonb."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_json_null.states AS SELECT id,to_jsonb(coalesce(doc->>'state','unknown')) AS state FROM walrus_30_json_null.events;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_json_null'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:json-null-bypasses-column-fallback') THEN
+        DROP VIEW IF EXISTS walrus_30_json_null.states;
+        DROP TABLE IF EXISTS walrus_30_json_null.events;
+        DROP SCHEMA walrus_30_json_null;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,56 @@
+id: 9
+category: sql-correctness
+title: batch-update-noop-writes
+description: "Фоновый импорт переписывает неизменившиеся строки"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_noop;
+      COMMENT ON SCHEMA walrus_lab_noop IS 'walrus:batch-update-noop-writes';
+      CREATE TABLE walrus_lab_noop.items (id integer PRIMARY KEY, label text);
+      CREATE TABLE walrus_lab_noop.incoming (id integer PRIMARY KEY, label text);
+      INSERT INTO walrus_lab_noop.items VALUES (1, 'same'), (2, NULL), (3, 'old'), (4, NULL);
+      INSERT INTO walrus_lab_noop.incoming VALUES (1, 'same'), (2, NULL), (3, 'new'), (4, 'present');
+      CREATE VIEW walrus_lab_noop.update_queue AS SELECT i.id, i.label FROM walrus_lab_noop.incoming i JOIN walrus_lab_noop.items t USING (id);
+      CREATE FUNCTION walrus_lab_noop.apply_batch() RETURNS integer LANGUAGE sql AS $f$
+        WITH changed AS (UPDATE walrus_lab_noop.items t SET label=q.label FROM walrus_lab_noop.update_queue q WHERE t.id=q.id RETURNING 1)
+        SELECT count(*)::integer FROM changed
+      $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    WITH expected AS (
+      SELECT i.id FROM walrus_lab_noop.incoming i JOIN walrus_lab_noop.items t USING (id) WHERE t.label IS DISTINCT FROM i.label
+    ), differences AS (
+      SELECT 1 FROM expected e FULL JOIN walrus_lab_noop.update_queue q USING (id) WHERE e.id IS NULL OR q.id IS NULL
+    )
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM differences) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте, почему очередь UPDATE включает строки с неизменившимся label. Обычное <> не годится для NULL."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_lab_noop.update_queue AS SELECT i.id, i.label FROM walrus_lab_noop.incoming i JOIN walrus_lab_noop.items t USING (id) WHERE t.label IS DISTINCT FROM i.label;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_noop'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:batch-update-noop-writes') THEN
+        DROP FUNCTION IF EXISTS walrus_lab_noop.apply_batch();
+        DROP VIEW IF EXISTS walrus_lab_noop.update_queue;
+        DROP TABLE IF EXISTS walrus_lab_noop.incoming;
+        DROP TABLE IF EXISTS walrus_lab_noop.items;
+        DROP SCHEMA walrus_lab_noop;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,59 @@
+id: 36
+category: sql-correctness
+title: materialized-sales-stale
+description: "Витрина продаж выдаёт устаревшие итоги"
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        CREATE SCHEMA walrus_train_sales;
+        COMMENT ON SCHEMA walrus_train_sales IS 'walrus:materialized-sales-stale';
+        CREATE TABLE walrus_train_sales.orders (
+          id integer PRIMARY KEY, sales_day date NOT NULL, amount_cents integer NOT NULL
+        );
+        INSERT INTO walrus_train_sales.orders VALUES
+          (1, DATE '2026-01-10', 1000), (2, DATE '2026-01-10', 1500);
+        CREATE MATERIALIZED VIEW walrus_train_sales.daily AS
+          SELECT sales_day, count(*) AS order_count, sum(amount_cents) AS revenue_cents
+          FROM walrus_train_sales.orders GROUP BY sales_day;
+        CREATE UNIQUE INDEX daily_sales_day_uidx ON walrus_train_sales.daily (sales_day);
+        INSERT INTO walrus_train_sales.orders VALUES
+          (3, DATE '2026-01-10', 700), (4, DATE '2026-01-11', 1800);
+      END;
+      $walrus$;
+detect:
+  - type: sql
+    target: primary
+    query: |
+      WITH live AS (
+        SELECT sales_day, count(*) AS order_count, sum(amount_cents) AS revenue_cents
+        FROM walrus_train_sales.orders GROUP BY sales_day
+      )
+      SELECT count(*)
+      FROM live AS l FULL JOIN walrus_train_sales.daily AS m USING (sales_day)
+      WHERE l.order_count IS DISTINCT FROM m.order_count
+         OR l.revenue_cents IS DISTINCT FROM m.revenue_cents;
+    expect_not: "0"
+    poll_interval: "2s"
+    timeout: "45s"
+hints:
+  - "Сравните по дням count и sum из таблицы заказов с сохранёнными итогами витрины. Обычный SELECT из materialized view не обновляет данные."
+  - "Выполните REFRESH MATERIALIZED VIEW CONCURRENTLY walrus_train_sales.daily. Витрина заполнена и имеет подходящий уникальный индекс. Затем проверьте расписание обновления."
+resolve:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_namespace AS n WHERE n.nspname = 'walrus_train_sales'
+            AND obj_description(n.oid, 'pg_namespace') = 'walrus:materialized-sales-stale'
+        ) THEN
+          DROP MATERIALIZED VIEW IF EXISTS walrus_train_sales.daily;
+          DROP TABLE IF EXISTS walrus_train_sales.orders;
+          DROP SCHEMA walrus_train_sales;
+        END IF;
+      END;
+      $walrus$;

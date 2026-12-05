@@ -1,0 +1,50 @@
+id: 11
+category: sql-correctness
+title: brin-ranges-lost-selectivity
+description: "BRIN перестал отбрасывать диапазоны после перемешанной загрузки"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_brin_span;
+      COMMENT ON SCHEMA walrus_30_brin_span IS 'walrus:brin-ranges-lost-selectivity';
+      CREATE TABLE walrus_30_brin_span.events (day_key integer NOT NULL, padding text NOT NULL);
+      INSERT INTO walrus_30_brin_span.events SELECT (i*7919)%10000,repeat('a',180) FROM generate_series(1,10000) g(i);
+      CREATE INDEX events_day_brin ON walrus_30_brin_span.events USING brin(day_key) WITH (pages_per_range=4);
+      ANALYZE walrus_30_brin_span.events;
+      CREATE FUNCTION walrus_30_brin_span.explain_probe() RETURNS jsonb LANGUAGE plpgsql
+        SET enable_seqscan TO off SET max_parallel_workers_per_gather TO 0 AS $f$
+      DECLARE p jsonb;
+      BEGIN EXECUTE 'EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF) SELECT padding FROM walrus_30_brin_span.events WHERE day_key=42' INTO p;
+        RETURN p; END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN jsonb_path_exists(walrus_30_brin_span.explain_probe(),
+      '$.** ? (@."Rows Removed by Index Recheck" > 1000)') THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте correlation и EXPLAIN ANALYZE для узкого диапазона. Здесь проверочное решение — B-tree; на рабочей системе решение зависит от нагрузки."
+- "Проверочный ремонт: CREATE INDEX events_day_btree ON walrus_30_brin_span.events(day_key);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_brin_span'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:brin-ranges-lost-selectivity') THEN
+        DROP FUNCTION IF EXISTS walrus_30_brin_span.explain_probe();
+        DROP TABLE IF EXISTS walrus_30_brin_span.events;
+        DROP SCHEMA walrus_30_brin_span;
+      END IF;
+    END;
+    $walrus$;

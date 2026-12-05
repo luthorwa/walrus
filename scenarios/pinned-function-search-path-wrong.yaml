@@ -1,0 +1,50 @@
+id: 47
+category: sql-correctness
+title: pinned-function-search-path-wrong
+description: "Функция начинает читать справочник из старой схемы"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_func_path;
+      COMMENT ON SCHEMA walrus_lab_func_path IS 'walrus:pinned-function-search-path-wrong';
+      CREATE SCHEMA walrus_lab_func_path_old;
+      COMMENT ON SCHEMA walrus_lab_func_path_old IS 'walrus:pinned-function-search-path-wrong';
+      CREATE TABLE walrus_lab_func_path_old.settings (value text NOT NULL);
+      CREATE TABLE walrus_lab_func_path.settings (value text NOT NULL);
+      INSERT INTO walrus_lab_func_path_old.settings VALUES ('legacy');
+      INSERT INTO walrus_lab_func_path.settings VALUES ('current');
+      CREATE FUNCTION walrus_lab_func_path.get_value() RETURNS text LANGUAGE sql STABLE
+        SET search_path TO pg_catalog, walrus_lab_func_path_old, pg_temp AS $f$ SELECT value FROM settings $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_lab_func_path.get_value() IS DISTINCT FROM (SELECT value FROM walrus_lab_func_path.settings) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте pg_proc.proconfig для get_value(), а не SHOW search_path в своей сессии. В боевом коде надёжнее квалифицировать имя таблицы."
+- "Проверочный ремонт: ALTER FUNCTION walrus_lab_func_path.get_value() SET search_path TO pg_catalog, walrus_lab_func_path, pg_temp;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_func_path'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:pinned-function-search-path-wrong') THEN
+        DROP FUNCTION IF EXISTS walrus_lab_func_path.get_value();
+        DROP TABLE IF EXISTS walrus_lab_func_path.settings;
+        DROP TABLE IF EXISTS walrus_lab_func_path_old.settings;
+        DROP SCHEMA IF EXISTS walrus_lab_func_path_old;
+        DROP SCHEMA walrus_lab_func_path;
+      END IF;
+    END;
+    $walrus$;

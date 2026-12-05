@@ -1,0 +1,45 @@
+id: 59
+category: sql-correctness
+title: unique-null-key-allows-second-global-default
+description: "Две глобальные настройки проходят уникальный ключ с NULL"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_30_null_unique;
+      COMMENT ON SCHEMA walrus_30_null_unique IS 'walrus:unique-null-key-allows-second-global-default';
+      CREATE TABLE walrus_30_null_unique.settings (id int PRIMARY KEY, tenant_id int, key text NOT NULL,
+        CONSTRAINT settings_key UNIQUE(tenant_id,key));
+      INSERT INTO walrus_30_null_unique.settings VALUES (1,NULL,'color'),(2,NULL,'color'),(3,42,'color');
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (SELECT FROM walrus_30_null_unique.settings GROUP BY tenant_id,key HAVING count(*)>1)
+      OR NOT EXISTS (SELECT FROM pg_index i JOIN pg_constraint c ON c.conindid=i.indexrelid
+      WHERE c.conrelid=to_regclass('walrus_30_null_unique.settings') AND c.conname='settings_key' AND i.indisvalid AND i.indnullsnotdistinct)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте семантику NULL в UNIQUE. Дубликат 2 синтетический; настройка 1 остаётся глобальной."
+- "Проверочный ремонт: BEGIN; DELETE FROM walrus_30_null_unique.settings WHERE id=2; ALTER TABLE walrus_30_null_unique.settings DROP CONSTRAINT settings_key, ADD CONSTRAINT settings_key UNIQUE NULLS NOT DISTINCT (tenant_id,key); COMMIT;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_30_null_unique'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:unique-null-key-allows-second-global-default') THEN
+        DROP TABLE IF EXISTS walrus_30_null_unique.settings;
+        DROP SCHEMA walrus_30_null_unique;
+      END IF;
+    END;
+    $walrus$;

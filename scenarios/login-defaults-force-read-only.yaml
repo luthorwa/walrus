@@ -1,0 +1,43 @@
+id: 34
+category: sql-correctness
+title: login-defaults-force-read-only
+description: "После смены профиля роль приложения входит в read-only транзакции"
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_lab_read_only;
+      COMMENT ON SCHEMA walrus_lab_read_only IS 'walrus:login-defaults-force-read-only';
+      CREATE ROLE walrus_lab_read_only_client NOLOGIN;
+      ALTER ROLE walrus_lab_read_only_client SET default_transaction_read_only TO on;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT count(*) FROM pg_db_role_setting AS s WHERE s.setdatabase=0
+      AND s.setrole=to_regrole('walrus_lab_read_only_client')::oid
+      AND 'default_transaction_read_only=on' = ANY(s.setconfig);
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "SELECT pg_is_in_recovery() на primary не объяснит режим писателя. Проверьте конфигурацию роли в pg_db_role_setting и создайте новое подключение после ремонта реальной роли."
+- "Проверочный ремонт: ALTER ROLE walrus_lab_read_only_client RESET default_transaction_read_only;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_lab_read_only'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:login-defaults-force-read-only') THEN
+        DROP ROLE IF EXISTS walrus_lab_read_only_client;
+        DROP SCHEMA walrus_lab_read_only;
+      END IF;
+    END;
+    $walrus$;
