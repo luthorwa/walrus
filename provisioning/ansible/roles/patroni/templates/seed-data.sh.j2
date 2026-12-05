@@ -15,6 +15,14 @@ DSN="${1:?Patroni должен передать DSN подключения}"
 psql -v ON_ERROR_STOP=1 -X -q "$DSN" <<SQL
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
+--Эти расширения не требуют shared_preload_libraries и перезапуска: их
+--функции доступны сразу после CREATE EXTENSION. pg_buffercache разрешает
+--чтение роли pg_monitor, pg_visibility/pgstattuple - роли pg_stat_scan_tables
+--(обе входят в pg_monitor, выданный walrus_admin_user ниже).
+CREATE EXTENSION IF NOT EXISTS pg_buffercache;
+CREATE EXTENSION IF NOT EXISTS pg_visibility;
+CREATE EXTENSION IF NOT EXISTS pgstattuple;
+
 --Patroni создаёт bootstrap.users ПОСЛЕ post_init (postgresql/bootstrap.py),
 --поэтому роль здесь создаём сами, если её ещё нет. Атрибуты те же, что в
 --bootstrap.users шаблона patroni.yml: последующий ALTER ROLE от Patroni
