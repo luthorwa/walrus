@@ -3,6 +3,7 @@
 #make build                          -> ./walrus
 #make install                        -> $(BINDIR)/walrus + сценарии в $(DATADIR)
 #make install BINDIR=/usr/local/bin  -> конкретный каталог
+#make update                         -> git pull --ff-only + установка в $(LOCALBINDIR)
 #make dist                           -> dist/walrus-<os>-<arch>.tar.gz
 #make test
 
@@ -12,13 +13,16 @@ BINDIR ?= $(shell $(GO) env GOBIN)
 ifeq ($(BINDIR),)
 BINDIR := $(shell $(GO) env GOPATH)/bin
 endif
+# Каталог установки для `make update`: там же, где обычно лежит walrus
+# на этой машине. Переопределяется: make update LOCALBINDIR=/usr/local/bin
+LOCALBINDIR ?= $(HOME)/.local/bin
 DATADIR ?= $(shell dirname "$(BINDIR)")/share/walrus
 DISTDIR ?= dist
 GOOS ?= $(shell $(GO) env GOOS)
 GOARCH ?= $(shell $(GO) env GOARCH)
 DISTNAME := $(BIN)-$(GOOS)-$(GOARCH)
 
-.PHONY: build install dist test fmt vet clean
+.PHONY: build install update dist test fmt vet clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN) ./cmd/walrus
@@ -27,6 +31,14 @@ install:
 	install -d "$(BINDIR)" "$(DATADIR)/scenarios"
 	CGO_ENABLED=0 $(GO) build -trimpath -o "$(BINDIR)/$(BIN)" ./cmd/walrus
 	cp -R scenarios/. "$(DATADIR)/scenarios/"
+
+# Обновление уже установленной версии: подтянуть main и переустановить.
+# По умолчанию ставит в ~/.local/bin; другой каталог:
+#   make update LOCALBINDIR=/usr/local/bin
+update:
+	git pull --ff-only
+	$(MAKE) install BINDIR="$(LOCALBINDIR)"
+	"$(LOCALBINDIR)/$(BIN)" list >/dev/null
 
 dist:
 	install -d "$(DISTDIR)/$(DISTNAME)/bin" \
