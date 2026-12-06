@@ -320,6 +320,104 @@ detect:
 	}
 }
 
+func TestLoad_DetectShellValid(t *testing.T) {
+	content := `id: 1
+title: "X"
+description: "X"
+inject:
+  - type: shell
+    target: primary
+    cmd: "echo hi"
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: "echo true"
+    expect: "true"
+    poll_interval: 1s
+`
+	sc, err := loadString(t, content)
+	if err != nil {
+		t.Fatalf("shell-детектор должен грузиться: %v", err)
+	}
+	d := sc.Detect[0]
+	if d.Type != DetectTypeShell || d.Cmd != "echo true" || d.Query != "" {
+		t.Fatalf("shell-детектор разобран неверно: %+v", d)
+	}
+}
+
+func TestLoad_DetectShellMissingCmd(t *testing.T) {
+	content := `id: 1
+title: "X"
+description: "X"
+inject:
+  - type: shell
+    target: primary
+    cmd: "echo hi"
+detect:
+  - type: shell
+    target: primary
+    expect: "true"
+    poll_interval: 1s
+`
+	_, err := loadString(t, content)
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("ожидалась ErrValidation, получено %v", err)
+	}
+	if !strings.Contains(err.Error(), "detect[0].cmd") {
+		t.Errorf("нет ошибки про detect.cmd: %v", err)
+	}
+}
+
+func TestLoad_DetectSQLWithCmd(t *testing.T) {
+	content := `id: 1
+title: "X"
+description: "X"
+inject:
+  - type: shell
+    target: primary
+    cmd: "echo hi"
+detect:
+  - type: sql
+    target: primary
+    query: "SELECT 1"
+    cmd: "echo true"
+    expect: "1"
+    poll_interval: 1s
+`
+	_, err := loadString(t, content)
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("ожидалась ErrValidation, получено %v", err)
+	}
+	if !strings.Contains(err.Error(), "detect[0].cmd") {
+		t.Errorf("нет ошибки про лишний detect.cmd: %v", err)
+	}
+}
+
+func TestLoad_DetectShellWithQuery(t *testing.T) {
+	content := `id: 1
+title: "X"
+description: "X"
+inject:
+  - type: shell
+    target: primary
+    cmd: "echo hi"
+detect:
+  - type: shell
+    target: primary
+    query: "SELECT 1"
+    cmd: "echo true"
+    expect: "true"
+    poll_interval: 1s
+`
+	_, err := loadString(t, content)
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("ожидалась ErrValidation, получено %v", err)
+	}
+	if !strings.Contains(err.Error(), "detect[0].query") {
+		t.Errorf("нет ошибки про лишний detect.query: %v", err)
+	}
+}
+
 func TestLoad_DetectInvalidType(t *testing.T) {
 	content := `id: 1
 title: "X"

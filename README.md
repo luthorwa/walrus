@@ -154,7 +154,7 @@ walrus list
 Выведет таблицу: числовой ID, короткое имя сценария (TITLE),
 человекочитаемое описание (DESCRIPTION) и ваше лучшее время (пока будет
 прочерк `-` — рекордов ещё нет; после рекорда в скобках будет число
-использованных подсказок). Сейчас в проекте 65 сценариев. Четыре —
+использованных подсказок). Сейчас в проекте 70 сценариев. Четыре —
 `ops-incident`, живые инциденты на кластере:
 
 | ID | TITLE | DESCRIPTION |
@@ -163,6 +163,11 @@ walrus list
 | 2 | `lock-contention` | Зависшие транзакции: блокировка строки в `walrus_lock_demo` |
 | 3 | `max-connections-exhausted` | Исчерпание соединений: `max_connections` снижен и занят |
 | 4 | `orphaned-replication-slot` | Забытый слот репликации: неактивный слот удерживает WAL |
+
+Пять — `connection-pooling`, инциденты на пуле PgBouncer (`localhost:6432`):
+исчерпание пула и клиентских слотов, потеря session state в transaction
+pooling, сломанный `auth_query`, закрытие простаивающего серверного
+соединения. Подробнее — в разделе 9.6.
 
 Остальные 61 — `sql-correctness`: ловушки в SQL, схеме и статистике.
 Они не ломают кластер целиком, а создают отдельную учебную схему
@@ -824,6 +829,34 @@ BRIN/покрывающие индексы, расширенная статис�
 `scenarios/*.yaml`, у каждого в поле `category` указано
 `sql-correctness`.
 
+### 9.6. ID 66–70, `connection-pooling`
+
+Пять сценариев на PgBouncer (`target: pgbouncer`, `localhost:6432`,
+`pool_mode = transaction`). Прямые подключения к `walrus-pg1..3` при этом
+продолжают работать, поэтому инцидент виден только приложению, которое ходит
+через пул. Каждый `inject` правит `/etc/pgbouncer/pgbouncer.ini`, делает
+`chown postgres:postgres` + `chmod 0640` и `RELOAD`, а `resolve` возвращает
+исходные значения.
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 66 | `pgbouncer-pool-exhausted` | `default_pool_size=2`, `reserve_pool_size=0`: `SHOW POOLS` показывает `cl_waiting > 0`, клиенты ждут серверное соединение |
+| 67 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`: новые клиенты получают `FATAL: no more connections allowed`, admin console при этом доступна |
+| 68 | `pgbouncer-session-state-lost` | `SET` без `LOCAL` живёт на серверной сессии: после возврата соединения в пул следующая транзакция его не видит |
+| 69 | `pgbouncer-auth-query-broken` | `auth_query` ссылается на несуществующую функцию: валидный пароль даёт `FATAL: bouncer config error`, а прямой вход в PostgreSQL работает |
+| 70 | `pgbouncer-server-idle-timeout-drops-connection` | `server_idle_timeout=2` закрывает простаивающее серверное соединение: `TEMP TABLE`/`PREPARE`/`SET` теряются, хотя TCP-reset клиент не видит |
+
+Не путайте id 3 (`max-connections-exhausted`) и id 67: в первом кончаются
+серверные слоты PostgreSQL (`remaining connection slots are reserved`), во
+втором — клиентские сокеты самого PgBouncer. Для id 66 важно помнить, что
+`reserve_pool_size=5` по умолчанию маскирует исчерпание через
+`reserve_pool_timeout=5s`, поэтому сценарий явно выставляет его в 0.
+
+Детекторы id 66/67/69/70 — `type: shell`: `SHOW POOLS`, `SHOW CONFIG` и
+проверка текста ошибки доступны только в admin console (`psql -d pgbouncer`),
+куда обычный SQL-детектор через базу `postgres` не попадает. Id 68 проверяет
+результат через SQL по таблице доказательств.
+
 ---
 
 ## 10. Как добавить новый сценарий
@@ -841,7 +874,8 @@ BRIN/покрывающие индексы, расширенная статис�
 человекочитаемое название для `walrus list`; `title: random`
 зарезервирован под случайный запуск. `category` необязателен:
 `ops-incident` для инцидентов на кластере, `sql-correctness` для ловушек
-в SQL, схеме или статистике.
+в SQL, схеме или статистике, `connection-pooling` для инцидентов на
+PgBouncer.
 
 ---
 
@@ -934,7 +968,7 @@ Docker-прогона:
 
 - сборка образа: ~1.5 минуты (Ansible + PostgreSQL + Patroni + etcd);
 - bootstrap кластера: ~15 секунд (healthcheck-и, Patroni, репликация);
-- integration-тесты и e2e по всем 65 сценариям: ~2.5 минуты
+- integration-тесты и e2e по всем 70 сценариям: ~2.5 минуты
   (сценарий 3 самый долгий: рестарт primary и восстановление конфига).
 
 Итого job занимает около 5 минут (весь workflow с `lint-and-unit` —
@@ -959,7 +993,8 @@ Docker-прогона:
 E2E использует обычный `bufio.Scanner` из `prompt.go`: скрипт просто подаёт
 `giveup\n` в stdin, без TTY и без специального тестового режима. Сценарии,
 для которых такой прогон давал бы ложный успех, в скрипт не добавляются —
-сейчас проходят все 65 (4 ops-incident и 61 sql-correctness).
+сейчас проходят все 70 (4 ops-incident, 5 connection-pooling и
+61 sql-correctness).
 
 Локально stand-smoke воспроизводится так:
 

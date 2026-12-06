@@ -1,0 +1,107 @@
+# Walrus :: сценарий pgbouncer-session-state-lost
+#
+# Инъекция: создаём приложение, которое в одной клиентской сессии выставляет
+# SET walrus.tenant, делает паузу и затем читает tenant-представление.
+# PgBouncer в transaction pooling возвращает серверное соединение в пул после
+# каждой транзакции. Конкурирующий клиент забирает это соединение, поэтому
+# следующая транзакция уходит на другое backend-подключение, где SET не виден.
+# Симптом: tenant-фильтр неожиданно возвращает 0 строк.
+# Лечение: убрать демо-объекты и переписать приложение так, чтобы SET и запрос
+# были в одной транзакции (SET LOCAL) или tenant передавался параметром.
+#
+# ВАЖНО: без конкурирующего клиента pgbouncer часто переиспользует то же
+# серверное соединение, и SET "работает". Поэтому сценарий явно запускает
+# grabber, который занимает освободившееся соединение.
+
+id: 68
+category: connection-pooling
+title: pgbouncer-session-state-lost
+description: "Transaction pooling: SET из одной транзакции не виден в следующей"
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus
+
+      # walrus_admin не владеет schema public, поэтому DDL выполняет postgres.
+      psql -X -w -h 127.0.0.1 -p 6432 -U postgres -d postgres \
+        -v ON_ERROR_STOP=1 <<'SQL'
+      DROP VIEW IF EXISTS walrus_pgb_tenant_view;
+      DROP TABLE IF EXISTS walrus_pgb_session_events;
+      DROP TABLE IF EXISTS walrus_pgb_tenant_data;
+
+      CREATE TABLE walrus_pgb_tenant_data (
+        tenant text NOT NULL,
+        value  integer NOT NULL
+      );
+      INSERT INTO walrus_pgb_tenant_data VALUES ('tenant-a', 1), ('tenant-b', 2);
+
+      CREATE VIEW walrus_pgb_tenant_view AS
+        SELECT * FROM walrus_pgb_tenant_data
+         WHERE tenant = current_setting('walrus.tenant', true);
+
+      CREATE TABLE walrus_pgb_session_events (
+        probe        text,
+        observed_rows integer,
+        backend_pid  integer,
+        checked_at   timestamptz DEFAULT now()
+      );
+      SQL
+
+      cat >/tmp/walrus_pgb_session_worker.sql <<'SQL'
+      SET walrus.tenant = 'tenant-a';
+      \! sleep 3
+      INSERT INTO walrus_pgb_session_events (probe, observed_rows, backend_pid)
+      SELECT 'tenant-a', count(*), pg_backend_pid()
+        FROM walrus_pgb_tenant_view;
+      SQL
+      # В блоке YAML у строк есть отступ; psql-метакоманда \! должна начинаться
+      # с начала строки, поэтому убираем ведущие пробелы.
+      sed -i 's/^[[:space:]]*//' /tmp/walrus_pgb_session_worker.sql
+
+      nohup psql -X -w -h 127.0.0.1 -p 6432 -U postgres -d postgres \
+        -f /tmp/walrus_pgb_session_worker.sql \
+        >/tmp/walrus_pgb_session_worker.log 2>&1 &
+
+      # Даём worker'у выполнить SET и вернуть соединение в пул, затем забираем
+      # это соединение длинным запросом.
+      sleep 0.5
+      nohup psql -X -w -h 127.0.0.1 -p 6432 -U postgres -d postgres \
+        -c "SELECT pg_sleep(4) /* walrus_pgb_session_grabber */" \
+        >/tmp/walrus_pgb_session_grabber.log 2>&1 &
+
+      sleep 5
+
+detect:
+  - type: sql
+    target: primary
+    query: >-
+      SELECT EXISTS (
+        SELECT 1 FROM walrus_pgb_session_events
+         WHERE probe = 'tenant-a' AND observed_rows = 0
+      )
+    expect: "true"
+    poll_interval: 2s
+    timeout: 20s
+
+hints:
+  - "SHOW POOLS: pool_mode=transaction. PgBouncer отдаёт серверное соединение в пул после COMMIT, поэтому клиентская сессия может обслуживаться разными backend-подключениями."
+  - "SET без LOCAL действует на серверную сессию, а не на клиентскую. Между двумя транзакциями соединение может достаться другому клиенту."
+  - "Посмотри walrus_pgb_session_events: worker выставил walrus.tenant, но INSERT ... FROM walrus_pgb_tenant_view записал observed_rows=0. Сравни backend_pid разных транзакций."
+  - "Исправление на стороне приложения: SET LOCAL + запрос в одной транзакции, передача tenant параметром или session pooling для этого workflow. Для лаборатории достаточно убрать демо-объекты."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+
+      PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -p 6432 -U postgres -d postgres \
+        -v ON_ERROR_STOP=1 <<'SQL'
+      DROP VIEW IF EXISTS walrus_pgb_tenant_view;
+      DROP TABLE IF EXISTS walrus_pgb_session_events;
+      DROP TABLE IF EXISTS walrus_pgb_tenant_data;
+      SQL

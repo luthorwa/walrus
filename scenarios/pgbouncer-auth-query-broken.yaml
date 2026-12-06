@@ -1,0 +1,76 @@
+# Walrus :: сценарий pgbouncer-auth-query-broken
+#
+# Инъекция: auth_query в PgBouncer начинает ссылаться на несуществующую
+# функцию. Валидные учётные данные продолжают работать при прямом подключении
+# к PostgreSQL, но PgBouncer отклоняет вход ещё на этапе аутентификации.
+# Симптом: FATAL: bouncer config error (а не "неверный пароль").
+# Лечение: вернуть auth_query, сделать RELOAD под служебной ролью из
+# userlist.txt (walrus_pgbouncer_auth) и проверить обычный вход walrus_admin.
+#
+# ВАЖНО: после поломки auth_query admin console под walrus_admin тоже
+# недоступна. Аварийный путь — auth_file: в userlist.txt лежит только
+# служебная роль walrus_pgbouncer_auth, она входит в admin_users.
+
+id: 69
+category: connection-pooling
+title: pgbouncer-auth-query-broken
+description: "PgBouncer: auth_query сломан, валидные учётные данные отклоняются"
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus_admin
+
+      # RELOAD выполняем под walrus_admin, пока старый auth_query ещё работает.
+      sed -i 's|^auth_query = .*|auth_query = SELECT * FROM public.walrus_pgbouncer_auth_missing($1)|' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer \
+        -tAc "RELOAD"
+      sleep 1
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      out=$(PGPASSWORD=walrus_admin PGCONNECT_TIMEOUT=3 \
+        psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres \
+        -tAc "SELECT 1" 2>&1) || true
+      case "$out" in
+        *"bouncer config error"*) echo true ;;
+        *"password authentication failed"*) echo true ;;
+        *) echo false ;;
+      esac
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Прямое подключение к PostgreSQL под walrus_admin работает, а через localhost:6432 — нет. Значит, проблема в слое аутентификации PgBouncer."
+  - "В логе PgBouncer и в SHOW CONFIG ищи auth_query, auth_user, auth_file. Текущий auth_query ссылается на public.walrus_pgbouncer_auth_missing."
+  - "FATAL: bouncer config error — это ошибка конфигурации/аутентификации пула, а не неверный пароль клиента."
+  - "walrus_admin не сможет открыть admin console. Аварийный вход: PGPASSWORD=walrus_pgbouncer_auth psql -U walrus_pgbouncer_auth -d pgbouncer. Верни auth_query, chown/chmod и RELOAD."
+  - "После RELOAD проверь обычный вход: PGPASSWORD=walrus_admin psql -U walrus_admin -d postgres -c 'SELECT 1'."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+
+      sed -i 's|^auth_query = .*|auth_query = SELECT * FROM public.walrus_pgbouncer_auth($1)|' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      # auth_query ещё сломан, поэтому RELOAD — под служебной ролью из auth_file.
+      PGPASSWORD=walrus_pgbouncer_auth psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_pgbouncer_auth -d pgbouncer -tAc "RELOAD"
+
+      # Проверяем, что динамическая аутентификация снова работает.
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d postgres -tAc "SELECT 1" >/dev/null

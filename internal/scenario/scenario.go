@@ -26,7 +26,8 @@ const (
 	StepTypeShell = "shell"
 	StepTypeSQL   = "sql"
 
-	DetectTypeSQL = "sql"
+	DetectTypeSQL   = "sql"
+	DetectTypeShell = "shell"
 
 	TargetPrimary = "primary"
 	TargetReplica = "replica"
@@ -71,7 +72,8 @@ type Step struct {
 type Detect struct {
 	Type         string        `yaml:"type"`
 	Target       string        `yaml:"target"`
-	Query        string        `yaml:"query"`
+	Query        string        `yaml:"query,omitempty"`
+	Cmd          string        `yaml:"cmd,omitempty"`
 	Expect       *string       `yaml:"expect,omitempty"`
 	ExpectNot    *string       `yaml:"expect_not,omitempty"`
 	PollInterval time.Duration `yaml:"poll_interval"`
@@ -102,6 +104,8 @@ func (d *Detect) UnmarshalYAML(value *yaml.Node) error {
 			out.Target = strings.TrimSpace(valNode.Value)
 		case "query":
 			out.Query = valNode.Value
+		case "cmd":
+			out.Cmd = valNode.Value
 		case "expect":
 			v, err := scalarOrNil(valNode, key)
 			if err != nil {
@@ -128,7 +132,7 @@ func (d *Detect) UnmarshalYAML(value *yaml.Node) error {
 			out.Timeout = dur
 		default:
 			return fmt.Errorf(
-				"detect: неизвестный ключ %q (допустимо: type, target, query, expect, expect_not, poll_interval, timeout)",
+				"detect: неизвестный ключ %q (допустимо: type, target, query, cmd, expect, expect_not, poll_interval, timeout)",
 				key,
 			)
 		}
@@ -361,20 +365,30 @@ func (d Detect) validate(prefix string) []error {
 
 	switch strings.TrimSpace(d.Type) {
 	case DetectTypeSQL:
+		if strings.TrimSpace(d.Query) == "" {
+			errs = append(errs, fmt.Errorf("%s.query: обязателен для type=%s", prefix, DetectTypeSQL))
+		}
+		if strings.TrimSpace(d.Cmd) != "" {
+			errs = append(errs, fmt.Errorf("%s.cmd: недопустим для type=%s", prefix, DetectTypeSQL))
+		}
+	case DetectTypeShell:
+		if strings.TrimSpace(d.Cmd) == "" {
+			errs = append(errs, fmt.Errorf("%s.cmd: обязателен для type=%s", prefix, DetectTypeShell))
+		}
+		if strings.TrimSpace(d.Query) != "" {
+			errs = append(errs, fmt.Errorf("%s.query: недопустим для type=%s", prefix, DetectTypeShell))
+		}
 	case "":
 		errs = append(errs, fmt.Errorf("%s.type: обязательное поле не заполнено", prefix))
 	default:
 		errs = append(errs, fmt.Errorf(
-			"%s.type: неизвестное значение %q (пока поддерживается только %s)",
-			prefix, d.Type, DetectTypeSQL,
+			"%s.type: неизвестное значение %q (допустимо: %s, %s)",
+			prefix, d.Type, DetectTypeSQL, DetectTypeShell,
 		))
 	}
 
 	if strings.TrimSpace(d.Target) == "" {
 		errs = append(errs, fmt.Errorf("%s.target: обязательное поле не заполнено", prefix))
-	}
-	if strings.TrimSpace(d.Query) == "" {
-		errs = append(errs, fmt.Errorf("%s.query: обязательное поле не заполнено", prefix))
 	}
 
 	switch {

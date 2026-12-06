@@ -1,0 +1,76 @@
+# Walrus :: сценарий pgbouncer-server-idle-timeout-drops-connection
+#
+# Инъекция: server_idle_timeout снижен до 2 секунд. Приложение создаёт
+# session-scoped объект (TEMP TABLE), делает паузу больше таймаута и пытается
+# им воспользоваться. PgBouncer закрывает простаивающее серверное соединение,
+# следующая транзакция получает новое — TEMP TABLE уже не существует.
+# Симптом: "relation ... does not exist" после паузы, хотя запросы до этого
+# работали.
+# Лечение: вернуть server_idle_timeout=60 и переписать приложение так, чтобы
+# оно не рассчитывало на session-scoped состояние в transaction pooling.
+#
+# ВАЖНО (проверено на живом стенде):
+#   * в transaction pooling pgbouncer прозрачно выдаёт новое серверное
+#     соединение, поэтому прямого "connection reset" на клиенте нет;
+#   * в session pooling соединение, назначенное клиенту, не закрывается по
+#     server_idle_timeout;
+#   * наблюдаемый симптом — потеря TEMP TABLE/PREPARE/SET, а не TCP reset.
+#     Если нужен именно reset клиента, это client_idle_timeout, другое свойство.
+
+id: 70
+category: connection-pooling
+title: pgbouncer-server-idle-timeout-drops-connection
+description: "PgBouncer закрывает простаивающее соединение: session state теряется"
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+
+      sed -i \
+        's/^server_idle_timeout = .*/server_idle_timeout = 2/; s/^pool_mode = .*/pool_mode = transaction/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"
+      sleep 1
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      out=$(printf "CREATE TEMP TABLE walrus_pgb_idle_demo(x int);\n\\! sleep 5\nSELECT count(*) FROM walrus_pgb_idle_demo;\n" |
+        PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+          -U walrus_admin -d postgres -f - 2>&1) || true
+      case "$out" in
+        *"does not exist"*) echo true ;;
+        *) echo false ;;
+      esac
+    expect: "true"
+    poll_interval: 5s
+    timeout: 30s
+
+hints:
+  - "SHOW CONFIG: server_idle_timeout=2, pool_mode=transaction. PgBouncer закрывает серверное соединение, которое простаивает в пуле дольше таймаута."
+  - "Клиент не получает TCP reset: pgbouncer просто выдаёт новое серверное соединение. Поэтому пропадает session-scoped состояние — TEMP TABLE, PREPARE, SET без LOCAL."
+  - "Сравни pg_backend_pid() до и после паузы: это разные backend-подключения. В логе pgbouncer ищи 'closing because: server idle timeout'."
+  - "В transaction pooling приложение не должно рассчитывать на состояние серверной сессии. Убери TEMP TABLE/PREPARE/SET из межтранзакционного workflow или используй session pooling."
+  - "Верни server_idle_timeout=60 и сделай RELOAD. Если нужен именно разрыв клиентского соединения по простою, это client_idle_timeout, а не server_idle_timeout."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+
+      sed -i \
+        's/^server_idle_timeout = .*/server_idle_timeout = 60/; s/^pool_mode = .*/pool_mode = transaction/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"

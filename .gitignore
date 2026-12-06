@@ -4,3 +4,7 @@
 .walrus/
 .env
 .DS_Store
+
+#agent-local OpenCode config и скиллы
+/opencode.json
+/skills/

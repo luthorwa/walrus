@@ -1,0 +1,84 @@
+# Walrus :: сценарий pgbouncer-max-client-conn-reached
+#
+# Инъекция: уменьшаем max_client_conn на самом PgBouncer до 5 и открываем
+# восемь клиентских подключений. Пять занимают слоты, три получают отказ ещё
+# на уровне прокси — до backend-пула и PostgreSQL.
+# Симптом: FATAL: no more connections allowed (max_client_conn).
+# Лечение: снять нагрузку и вернуть max_client_conn=200.
+#
+# Отличие от max-connections-exhausted (id 3): там исчерпаны серверные слоты
+# PostgreSQL ("remaining connection slots are reserved..."), здесь — клиентский
+# лимит PgBouncer. Admin console в этот лимит не входит и остаётся доступной.
+
+id: 67
+category: connection-pooling
+title: pgbouncer-max-client-conn-reached
+description: "PgBouncer: исчерпан max_client_conn, новые клиенты получают отказ"
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus_admin
+
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+
+      sed -i 's/^max_client_conn = .*/max_client_conn = 5/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer \
+        -tAc "RELOAD"
+      # Даём admin-подключению RELOAD закрыться, иначе один клиентский слот
+      # может быть транзитно занят и часть нагрузки не создастся.
+      sleep 1
+
+      # 5 подключений пройдут, остальные получат FATAL. Держим принятые, чтобы
+      # слоты не освободились до старта detect.
+      for i in $(seq 1 10); do
+        PGAPPNAME=walrus_pgb_maxclient_holder nohup psql -X -w -h 127.0.0.1 -p 6432 \
+          -U walrus_admin -d postgres \
+          -c "SELECT pg_sleep(600) /* walrus_pgb_maxclient_holder */" \
+          >/tmp/walrus_pgb_maxclient_$i.log 2>&1 &
+      done
+      sleep 2
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      out=$(PGPASSWORD=walrus_admin PGCONNECT_TIMEOUT=3 \
+        psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres \
+        -tAc "SELECT 1" 2>&1) || true
+      case "$out" in
+        *"no more connections allowed"*) echo true ;;
+        *) echo false ;;
+      esac
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Ошибка 'no more connections allowed (max_client_conn)' приходит от PgBouncer, а не от PostgreSQL: до backend-пула запрос не доходит."
+  - "Сравни с max-connections-exhausted (id 3): там сообщение про remaining connection slots и SUPERUSER, а здесь лимит клиентских сокетов пула."
+  - "SHOW CONFIG (admin console, -d pgbouncer) покажет max_client_conn. SHOW CLIENTS перечисляет принятые клиентские подключения; отклонённые в нём не видны."
+  - "Admin console не расходует max_client_conn, поэтому SHOW и RELOAD доступны даже при полностью занятых клиентских слотах."
+  - "Снимите лишние клиентские процессы и верните max_client_conn=200, затем RELOAD."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+
+      sed -i 's/^max_client_conn = .*/max_client_conn = 200/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"

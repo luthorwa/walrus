@@ -14,9 +14,10 @@ import (
 // Типы шагов и детекторов заданы локальными константами, чтобы CLI не зависел
 // от наличия одноимённых констант в пакете scenario.
 const (
-	stepTypeShell = "shell"
-	stepTypeSQL   = "sql"
-	detectTypeSQL = "sql"
+	stepTypeShell   = "shell"
+	stepTypeSQL     = "sql"
+	detectTypeSQL   = "sql"
+	detectTypeShell = "shell"
 )
 
 // dockerAdapter реализует три интерфейса engine поверх internal/docker:
@@ -81,6 +82,17 @@ func (a *dockerAdapter) Check(ctx context.Context, d scenario.Detect) (string, e
 			return "", fmt.Errorf("детектор sql на %s: %w", d.Target, err)
 		}
 		return fmt.Sprintf("%v", val), nil
+
+	case detectTypeShell:
+		stdout, stderr, code, err := a.client.Exec(ctx, d.Target, []string{"sh", "-c", d.Cmd})
+		if err != nil {
+			return "", fmt.Errorf("детектор shell на %s: %w", d.Target, err)
+		}
+		if code != 0 {
+			return "", fmt.Errorf("детектор shell на %s завершился с кодом %d: %s",
+				d.Target, code, strings.TrimSpace(stderr))
+		}
+		return strings.TrimSpace(stdout), nil
 	}
 	return "", fmt.Errorf("%w: неизвестный тип детектора %q", ErrInvalidScenario, d.Type)
 }

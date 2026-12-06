@@ -239,3 +239,43 @@ pooling не нужен. Сценарии, которые полагаются �
 `DefaultNodes`, поэтому перебор `primary`/`replica` не видит пул и не может
 принять его за primary. Явные имена контейнеров и роли не изменились.
 Будущие сценарии вокруг пула помечаются `category: connection-pooling`.
+
+## 5. Пять сценариев `connection-pooling` (id 66–70)
+
+Сценарии вокруг пула не трогают сам PostgreSQL-кластер: `inject` правит
+`/etc/pgbouncer/pgbouncer.ini`, делает `chown`/`chmod` и `RELOAD`, а `resolve`
+возвращает исходные значения. Прямые подключения к `walrus-pg1..3`
+продолжают работать, поэтому инцидент виден только через `localhost:6432`.
+
+| id | title | причина сбоя |
+|---|---|---|
+| 66 | `pgbouncer-pool-exhausted` | `default_pool_size=2`, `reserve_pool_size=0`, 4 долгих клиента |
+| 67 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`, 10 клиентов |
+| 68 | `pgbouncer-session-state-lost` | `SET` без `LOCAL` в transaction pooling + конкурирующий клиент |
+| 69 | `pgbouncer-auth-query-broken` | `auth_query` на несуществующую функцию |
+| 70 | `pgbouncer-server-idle-timeout-drops-connection` | `server_idle_timeout=2` и `TEMP TABLE` между транзакциями |
+
+### Почему понадобился `Detect.Type: shell`
+
+`SHOW POOLS/CLIENTS/CONFIG` выполняются только в admin console
+(`psql -d pgbouncer`). Обычный `type: sql` через `target: pgbouncer` идёт в
+базу `postgres`, где `SHOW` не работает. Поэтому в `Detect` добавлено поле
+`cmd` и `type: shell`: команда исполняется через `sh -c` внутри контейнера,
+сравнивается `TrimSpace(stdout)`, а ненулевой код возврата считается ошибкой
+детектора. Это то же поведение, что у `type: shell` в inject/resolve, без
+нового target и без изменений в topology.
+
+### Почему id 3 не тронут
+
+`max-connections-exhausted` остаётся на прямых портах `primary` и проверяет
+лимиты PostgreSQL. Id 67 проверяет другой слой — клиентские сокеты
+PgBouncer. Симптомы различаются: `remaining connection slots are reserved`
+против `no more connections allowed (max_client_conn)`.
+
+### Ограничение формулировки id 70
+
+`server_idle_timeout` в transaction pooling не даёт клиенту TCP reset:
+pgbouncer прозрачно выдаёт новое серверное соединение. Наблюдаемый симптом —
+потеря session-scoped состояния (`TEMP TABLE`, `PREPARE`, `SET`). Если нужен
+именно разрыв клиентского соединения по простою, это `client_idle_timeout`;
+смешивать эти причины в одном сценарии не стоит.

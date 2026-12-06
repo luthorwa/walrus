@@ -1,0 +1,83 @@
+# Walrus :: сценарий pgbouncer-pool-exhausted
+#
+# Инъекция: уменьшаем default_pool_size до 2 и отключаем reserve_pool_size,
+# затем запускаем четыре клиента через PgBouncer. Два клиента занимают все
+# серверные соединения пула, ещё два ждут в очереди.
+# Симптом: SHOW POOLS для postgres/walrus_admin показывает cl_waiting > 0,
+# новые запросы не получают соединение до истечения query_wait_timeout.
+# Лечение: снять нагрузку и вернуть default_pool_size=20 / reserve_pool_size=5.
+#
+# ВАЖНО: default_pool_size считается на пару user/database, а reserve_pool_size
+# по умолчанию равен 5 и через reserve_pool_timeout (5s) маскирует исчерпание.
+# Поэтому сценарий явно выставляет reserve_pool_size=0.
+
+id: 66
+category: connection-pooling
+title: pgbouncer-pool-exhausted
+description: "Пул PgBouncer исчерпан: клиенты ждут серверное соединение"
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus_admin
+
+      # Убираем клиентов от предыдущего прерванного прогона.
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+
+      sed -i \
+        's/^default_pool_size = .*/default_pool_size = 2/; s/^reserve_pool_size = .*/reserve_pool_size = 0/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer \
+        -tAc "RELOAD"
+
+      # 4 клиента: двум хватит серверных соединений, ещё два встанут в очередь.
+      for i in $(seq 1 4); do
+        PGAPPNAME=walrus_pgb_pool_holder nohup psql -X -w -h 127.0.0.1 -p 6432 \
+          -U walrus_admin -d postgres \
+          -c "SELECT pg_sleep(600) /* walrus_pgb_pool_holder */" \
+          >/tmp/walrus_pgb_pool_$i.log 2>&1 &
+      done
+      sleep 3
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tA -c "SHOW POOLS" 2>/dev/null |
+      awk -F'|' '
+        { for (i = 1; i <= NF; i++) gsub(/^[ \t]+|[ \t]+$/, "", $i) }
+        $1 == "postgres" && $2 == "walrus_admin" && $4 + 0 > 0 { found = 1 }
+        END { print (found ? "true" : "false") }
+      '
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "SHOW POOLS в admin console (psql -d pgbouncer): строка postgres/walrus_admin. cl_waiting — клиенты, которым не хватило серверного соединения; sv_active — занятые серверные соединения."
+  - "default_pool_size задаёт размер пула на пару user/database. reserve_pool_size=5 добавляет резервные соединения через reserve_pool_timeout=5s, поэтому при исчерпании cl_waiting может исчезнуть сам."
+  - "Посмотри, кто держит соединения: SHOW CLIENTS/SHOW POOLS, либо SELECT application_name, state, query FROM pg_stat_activity на primary. Снимите нагрузку и верните default_pool_size=20, reserve_pool_size=5, затем RELOAD."
+  - "query_wait_timeout=30: клиент, не дождавшийся серверного соединения, получит ошибку пула, а не ошибку PostgreSQL."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+
+      sed -i \
+        's/^default_pool_size = .*/default_pool_size = 20/; s/^reserve_pool_size = .*/reserve_pool_size = 5/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"
