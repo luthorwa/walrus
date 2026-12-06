@@ -218,6 +218,23 @@ func readSessionRow(t *testing.T, dbPath string, id int64) (status string, hints
 	return status, hints, fin.Valid
 }
 
+// countSessions считает все попытки в файле БД: NewResumed не должен создавать
+// новую сессию вместо продолжения существующей.
+func countSessions(t *testing.T, dbPath string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open(%q): %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil {
+		t.Fatalf("COUNT(*) sessions: %v", err)
+	}
+	return n
+}
+
 // ---------------------------------------------------------------------------
 // Run
 // ---------------------------------------------------------------------------
@@ -456,6 +473,111 @@ func TestNextHint_NoHints(t *testing.T) {
 
 	if hint, ok := e.NextHint(); ok || hint != "" {
 		t.Fatalf("без подсказок вернулось (%q, %v)", hint, ok)
+	}
+}
+
+// NextHint фиксирует счётчик в БД сразу, но сбой store не должен ломать показ.
+func TestNextHint_StoreErrorIsNonFatal(t *testing.T) {
+	st, _ := fileStore(t)
+	sc := testScenario()
+	sessionID, err := st.StartSession(sc.StorageKey())
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	e := NewResumed(newMockExecutor(), newMockChecker(alwaysBroken), newMockTopo(),
+		st, sc, sessionID, 0, time.Now())
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("закрытие store: %v", err)
+	}
+
+	hint, ok := e.NextHint()
+	if !ok || hint != sc.Hints[0] {
+		t.Fatalf("подсказка должна выдаваться и при недоступном store, получено (%q, %v)", hint, ok)
+	}
+	if e.HintsUsed() != 1 {
+		t.Fatalf("HintsUsed=%d, ожидалось 1", e.HintsUsed())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// NewResumed: continue после прерванной сессии
+// ---------------------------------------------------------------------------
+
+func TestNewResumed_ContinuesSessionWithoutInject(t *testing.T) {
+	st, dbPath := fileStore(t)
+	sc := testScenario()
+
+	sessionID, err := st.StartSession(sc.StorageKey())
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+
+	startedAt := time.Now().Add(-40 * time.Second)
+	exec := newMockExecutor()
+	e := NewResumed(exec, newMockChecker(alwaysBroken), newMockTopo(),
+		st, sc, sessionID, 1, startedAt)
+
+	if got := e.State(); got != StateDiagnosing {
+		t.Fatalf("состояние после NewResumed: %q, ожидалось %q", got, StateDiagnosing)
+	}
+	if got := e.HintsUsed(); got != 1 {
+		t.Fatalf("HintsUsed после NewResumed = %d, ожидалось 1", got)
+	}
+
+	// Нумерация продолжается с hintsAlreadyUsed, а не с нуля.
+	hint, ok := e.NextHint()
+	if !ok {
+		t.Fatal("NextHint: ok=false")
+	}
+	if hint != sc.Hints[1] {
+		t.Fatalf("подсказка %q, ожидалась %q", hint, sc.Hints[1])
+	}
+	if e.HintsUsed() != 2 {
+		t.Fatalf("HintsUsed=%d, ожидалось 2", e.HintsUsed())
+	}
+
+	// hints_used записан сразу, сессия всё ещё активна.
+	status, hints, finished := readSessionRow(t, dbPath, sessionID)
+	if status != store.StatusInProgress || hints != 2 || finished {
+		t.Fatalf("сессия в БД: status=%q hints=%d finished=%v", status, hints, finished)
+	}
+	if countSessions(t, dbPath) != 1 {
+		t.Fatalf("NewResumed создал новую сессию: всего %d", countSessions(t, dbPath))
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	improved, err := e.Finish(ctx, store.StatusSolved)
+	if err != nil {
+		t.Fatalf("Finish(solved): %v", err)
+	}
+	if !improved {
+		t.Fatal("первый результат должен быть рекордом")
+	}
+	if exec.count() != 0 {
+		t.Fatalf("NewResumed не должен выполнять inject/resolve: %d шагов", exec.count())
+	}
+
+	best, err := st.GetBestTime(sc.StorageKey())
+	if err != nil {
+		t.Fatalf("GetBestTime: %v", err)
+	}
+	if best == nil {
+		t.Fatal("рекорд не записан")
+	}
+	// Длительность считается от startedAt из БД, а не от time.Now() в NewResumed.
+	if best.BestSeconds < 39 {
+		t.Fatalf("BestSeconds=%d: время посчитано не от startedAt (ожидалось >= 39)", best.BestSeconds)
+	}
+	if best.HintsUsed != 2 {
+		t.Fatalf("BestTime.HintsUsed=%d, ожидалось 2", best.HintsUsed)
+	}
+
+	status, hints, finished = readSessionRow(t, dbPath, sessionID)
+	if status != store.StatusSolved || hints != 2 || !finished {
+		t.Fatalf("после Finish: status=%q hints=%d finished=%v", status, hints, finished)
 	}
 }
 

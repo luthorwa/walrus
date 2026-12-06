@@ -375,6 +375,88 @@ func TestFinishSession_PersistsFinishedAtAndHints(t *testing.T) {
 	}
 }
 
+// --- UpdateHintsUsed --------------------------------------------------------
+
+func TestUpdateHintsUsed_UpdatesActiveSession(t *testing.T) {
+	s := openTestStore(t)
+
+	id, err := s.StartSession("scn")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+
+	if err := s.UpdateHintsUsed(id, 2); err != nil {
+		t.Fatalf("UpdateHintsUsed(2): %v", err)
+	}
+	active, err := s.GetActiveSession()
+	if err != nil {
+		t.Fatalf("GetActiveSession: %v", err)
+	}
+	if active == nil || active.ID != id {
+		t.Fatalf("ожидалась активная сессия id=%d, получено %+v", id, active)
+	}
+	if active.HintsUsed != 2 {
+		t.Fatalf("HintsUsed=%d, ожидалось 2", active.HintsUsed)
+	}
+
+	// Повторное обновление перезаписывает, а не суммирует.
+	if err := s.UpdateHintsUsed(id, 3); err != nil {
+		t.Fatalf("UpdateHintsUsed(3): %v", err)
+	}
+	active, err = s.GetActiveSession()
+	if err != nil {
+		t.Fatalf("GetActiveSession после второго обновления: %v", err)
+	}
+	if active.HintsUsed != 3 {
+		t.Fatalf("HintsUsed=%d, ожидалось 3", active.HintsUsed)
+	}
+}
+
+func TestUpdateHintsUsed_InvalidArgs(t *testing.T) {
+	s := openTestStore(t)
+
+	id, err := s.StartSession("scn")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		sessionID int64
+		hintsUsed int
+	}{
+		{name: "нулевой id", sessionID: 0, hintsUsed: 1},
+		{name: "отрицательный id", sessionID: -1, hintsUsed: 1},
+		{name: "отрицательные подсказки", sessionID: id, hintsUsed: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := s.UpdateHintsUsed(tc.sessionID, tc.hintsUsed); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("ожидался ErrInvalidArgument, получено %v", err)
+			}
+		})
+	}
+}
+
+func TestUpdateHintsUsed_SessionNotFound(t *testing.T) {
+	s := openTestStore(t)
+
+	if err := s.UpdateHintsUsed(4242, 1); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("неизвестный id: ожидался ErrSessionNotFound, получено %v", err)
+	}
+
+	// Закрытая сессия: дописывать hints_used в историю нельзя.
+	id, err := s.StartSession("scn")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := s.FinishSession(id, StatusSolved, 1); err != nil {
+		t.Fatalf("FinishSession: %v", err)
+	}
+	if err := s.UpdateHintsUsed(id, 2); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("закрытая сессия: ожидался ErrSessionNotFound, получено %v", err)
+	}
+}
+
 // --- RecordBestTime / GetBestTime -------------------------------------------
 
 func TestGetBestTime_NoRecord(t *testing.T) {

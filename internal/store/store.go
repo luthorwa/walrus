@@ -353,6 +353,44 @@ func (s *Store) FinishSession(sessionID int64, status string, hintsUsed int) err
 	return nil
 }
 
+// UpdateHintsUsed обновляет число показанных подсказок у НЕЗАВЕРШЁННОЙ сессии.
+//
+// Нужен для continue после Ctrl+C: engine сохраняет счётчик сразу после каждой
+// показанной подсказки, а не только в FinishSession. Иначе при перезапуске
+// процесса hints_used в БД отставал бы от реально показанного.
+//
+// Закрытая сессия (status != in_progress или finished_at IS NOT NULL) даёт
+// ErrSessionNotFound: дописывать историю завершённой попытки нельзя.
+func (s *Store) UpdateHintsUsed(sessionID int64, hintsUsed int) error {
+	if sessionID <= 0 {
+		return fmt.Errorf("%w: session_id должен быть > 0, получено %d", ErrInvalidArgument, sessionID)
+	}
+	if hintsUsed < 0 {
+		return fmt.Errorf("%w: hints_used не может быть отрицательным, получено %d", ErrInvalidArgument, hintsUsed)
+	}
+	db, err := s.dbHandle()
+	if err != nil {
+		return err
+	}
+
+	res, err := db.ExecContext(context.Background(),
+		`UPDATE sessions
+		    SET hints_used = ?
+		  WHERE id = ? AND status = ? AND finished_at IS NULL`,
+		hintsUsed, sessionID, StatusInProgress)
+	if err != nil {
+		return fmt.Errorf("store: обновление hints_used сессии id=%d: %w", sessionID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: обновление hints_used сессии id=%d: RowsAffected: %w", sessionID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: id=%d", ErrSessionNotFound, sessionID)
+	}
+	return nil
+}
+
 // GetActiveSession возвращает незавершённую сессию (status = in_progress и
 // finished_at IS NULL) либо nil, nil, если такой нет.
 //

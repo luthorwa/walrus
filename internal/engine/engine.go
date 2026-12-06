@@ -179,6 +179,34 @@ func New(exec Executor, check Checker, topo TopologyResolver, st *store.Store, s
 	return e
 }
 
+// NewResumed собирает движок, который продолжает уже начатую попытку.
+//
+// Run() не вызывается: симптом был обнаружен в прошлом процессе, inject уже
+// применим к живому стенду. Engine сразу стартует в StateDiagnosing, поэтому
+// NextHint/Recheck/Finish работают как обычно. store.StartSession не вызывается --
+// сессия sessionID уже существует и осталась in_progress.
+//
+// hintsAlreadyUsed и startedAt берутся из GetActiveSession: счётчик подсказок
+// продолжает нумерацию, а длительность в Finish считается от исходного начала
+// попытки, а не от момента continue.
+func NewResumed(exec Executor, check Checker, topo TopologyResolver, st *store.Store,
+	sc *scenario.Scenario, sessionID int64, hintsAlreadyUsed int, startedAt time.Time,
+	opts ...Option) *Engine {
+
+	e := New(exec, check, topo, st, sc, opts...)
+	if hintsAlreadyUsed < 0 {
+		hintsAlreadyUsed = 0
+	}
+
+	e.mu.Lock()
+	e.state = StateDiagnosing
+	e.sessionID = sessionID
+	e.hintsRevealed = hintsAlreadyUsed
+	e.startedAt = startedAt
+	e.mu.Unlock()
+	return e
+}
+
 // State возвращает текущее состояние.
 func (e *Engine) State() State {
 	e.mu.Lock()
@@ -468,14 +496,29 @@ func (e *Engine) checkOnce(ctx context.Context, d scenario.Detect) bool {
 }
 
 // NextHint выдаёт следующую подсказку и увеличивает счётчик использованных.
+//
+// Счётчик сразу пишется в store: подсказка уже показана пользователю, поэтому
+// сбой записи логируем, но NextHint не фейлим -- откатывать показ бессмысленно.
+// Без активной сессии (New без Run, sessionID == 0) запись пропускается.
 func (e *Engine) NextHint() (hint string, ok bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.scenario == nil || e.hintsRevealed >= len(e.scenario.Hints) {
+		e.mu.Unlock()
 		return "", false
 	}
 	h := e.scenario.Hints[e.hintsRevealed]
 	e.hintsRevealed++
+	hints := e.hintsRevealed
+	sessionID := e.sessionID
+	e.mu.Unlock()
+
+	if e.store != nil && sessionID != 0 {
+		if err := e.store.UpdateHintsUsed(sessionID, hints); err != nil {
+			if e.log != nil {
+				e.log.Debugf("engine: сохранение hints_used=%d для сессии %d: %v", hints, sessionID, err)
+			}
+		}
+	}
 	return h, true
 }
 
