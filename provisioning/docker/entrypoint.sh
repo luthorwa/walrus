@@ -17,6 +17,9 @@ case "${role}" in
     haproxy)
         exec "${SELF_DIR}/entrypoint-haproxy.sh" "$@"
         ;;
+    pgbouncer)
+        exec "${SELF_DIR}/entrypoint-pgbouncer.sh" "$@"
+        ;;
     shell | bash)
         exec /bin/bash "$@"
         ;;
@@ -24,7 +27,7 @@ case "${role}" in
         cat >&2 <<'EOF'
 walrus: не указана роль контейнера.
   docker run --rm walrus/lab:16 <role>
-  role = dcs | patroni | haproxy | shell
+  role = dcs | patroni | haproxy | pgbouncer | shell
 EOF
         exit 64
         ;;

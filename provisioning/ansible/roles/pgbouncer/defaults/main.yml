@@ -1,0 +1,8 @@
+#pgbouncer: ещё одна роль единого образа (CMD=pgbouncer), как dcs/patroni/haproxy.
+#Пакет ставится на этапе docker build, конфиг рендерится entrypoint'ом.
+walrus_pgbouncer_packages:
+  - pgbouncer
+
+walrus_pgbouncer_user: postgres
+walrus_pgbouncer_group: postgres
+walrus_pgbouncer_bin: /usr/sbin/pgbouncer

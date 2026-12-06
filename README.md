@@ -338,9 +338,10 @@ walrus reset
 | PostgreSQL + Patroni | `walrus-pg1`, `walrus-pg2`, `walrus-pg3` | 5432 / 5433 / 5434 (SQL), 8008 / 8009 / 8010 (REST API Patroni) |
 | DCS (etcd) | `walrus-dcs1`, `walrus-dcs2`, `walrus-dcs3` | 2379 / 12379 / 22379 (клиентские порты etcd) |
 | HAProxy | `walrus-haproxy` | 5000 (всегда текущий primary), 5001 (реплики), 7000 (stats) |
+| PgBouncer (опционально) | `walrus-pgbouncer` | 6432 (transaction pooling поверх HAProxy:5000) |
 
 Все компоненты собраны из **одного Docker-образа**. Роль контейнера
-задаётся первым аргументом `CMD` (`dcs`, `patroni`, `haproxy`); та же роль
+задаётся первым аргументом `CMD` (`dcs`, `patroni`, `haproxy`, `pgbouncer`); та же роль
 продублирована в переменной `WALRUS_ROLE` для healthcheck. Отдельной сборки
 под каждую роль нет — это даёт одинаковый набор утилит на любом узле:
 `psql`, `patronictl`, `etcdctl`, `pgrep`/`pkill` (пакет `procps`), `psmisc`,
@@ -362,13 +363,14 @@ walrus reset
 без внешних секретов — это осознанное решение для локальной лабы, не для
 публичного продакшена).
 
-В базе данных три роли — у каждой своя задача (принцип least privilege):
+В базе данных четыре роли — у каждой своя задача (принцип least privilege):
 
 | Роль | Пароль | Атрибуты | Зачем нужна |
 |---|---|---|---|
 | `postgres` | `walrus` | superuser, login, createrole, createdb, replication | Управление кластером Patroni: `initdb`/bootstrap, создание ролей, `CREATE EXTENSION`, `pg_rewind`. Сейчас также дефолтный пользователь CLI (`defaultDBUser` в `cmd/walrus/internal/cli/topology.go`). |
 | `replicator` | `walrus` | login, replication; **не** superuser | `pg_basebackup` и streaming-репликация; пароль лежит в `.pgpass`. |
 | `walrus_admin` | `walrus_admin` | login, createrole, createdb; **не** superuser; член `pg_monitor` | Учебный пользователь и цель для `GRANT pg_monitor`: можно тренировать права и мониторинг, не давая superuser. |
+| `walrus_pgbouncer_auth` | `walrus_pgbouncer_auth` | login; **не** superuser | Служебная роль `auth_query` PgBouncer. Её пароль — единственный в `userlist.txt`; остальные пароли пул получает динамически из `pg_authid` через `SECURITY DEFINER`-функцию. |
 
 `pg_monitor` — встроенная роль PostgreSQL, не расширение. Единственный её член
 у нас — `walrus_admin`: он видит `pg_stat_activity`, `pg_stat_database` и другие
@@ -858,7 +860,7 @@ walrus/
 ├── scenarios/                  # *.yaml-сценарии + README.md и NOTES.md
 ├── scripts/ci/                 # e2e-прогон всех сценариев для CI
 ├── provisioning/
-│   ├── ansible/                # роли: common, postgresql, patroni, dcs, haproxy
+│   ├── ansible/                # роли: common, postgresql, patroni, dcs, haproxy, pgbouncer
 │   └── docker/                 # entrypoint-скрипты, healthcheck
 ├── docker-compose.yml          # стенд: etcd + Patroni + HAProxy
 ├── go.mod

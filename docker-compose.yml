@@ -9,9 +9,10 @@
 #dcs1..3    - DCS (кворум 2 из 3)
 #pg1..3     - PostgreSQL 16 + Patroni
 #haproxy    - 5000 (primary) / 5001 (replicas) / 7000 (stats)
+#pgbouncer  - 6432 (transaction pooling поверх haproxy:5000)
 #
 #Порты на хосте: 5432/5433/5434 (pg1/pg2/pg3), 8008/8009/8010 (REST API),
-#2379/12379/22379 (клиентские порты etcd).
+#2379/12379/22379 (клиентские порты etcd), 6432 (PgBouncer).
 #=============================================================================
 name: walrus
 
@@ -211,3 +212,36 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+
+  #---------------------------------------------------------------------------
+  #PgBouncer: transaction pooling поверх HAProxy:5000
+  #---------------------------------------------------------------------------
+  pgbouncer:
+    <<: *walrus-image
+    container_name: walrus-pgbouncer
+    hostname: pgbouncer
+    command: ["pgbouncer"]
+    environment:
+      WALRUS_ROLE: pgbouncer
+      WALRUS_PGBOUNCER_PORT: "6432"
+      #upstream - HAProxy, а не конкретный узел Patroni: pgbouncer не хранит
+      #топологию и переживает failover без правки конфигурации.
+      WALRUS_PGBOUNCER_UPSTREAM_HOST: walrus-haproxy
+      WALRUS_PGBOUNCER_UPSTREAM_PORT: "5000"
+      #healthcheck ходит в admin-console как обычный пользователь; пароль
+      #резолвится через auth_query, статической записи в userlist.txt нет.
+      WALRUS_PGBOUNCER_ADMIN_USER: walrus_admin
+      WALRUS_PGBOUNCER_ADMIN_PASSWORD: walrus_admin
+    #DNS-имена pg1..pg3 появляются вместе с контейнерами Patroni; HAProxy уже
+    #зависит от них, поэтому достаточно дождаться старта haproxy.
+    depends_on:
+      haproxy:
+        condition: service_started
+    ports:
+      - "6432:6432"
+    healthcheck:
+      test: ["CMD", "/opt/walrus/docker/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s

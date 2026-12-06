@@ -49,6 +49,29 @@ walrus_haproxy_primary_port: 5000
 walrus_haproxy_replica_port: 5001
 walrus_haproxy_stats_port: 7000
 
+#--- PgBouncer --------------------------------------------------------------
+#pgbouncer - опциональный слой пула перед HAProxy. Он не заменяет прямые
+#подключения к pg1..pg3 и ничего не знает о топологии Patroni: upstream -
+#walrus-haproxy:5000, который уже отслеживает текущего primary.
+walrus_pgbouncer_config_dir: /etc/pgbouncer
+walrus_pgbouncer_log_dir: /var/log/pgbouncer
+walrus_pgbouncer_run_dir: /var/run/pgbouncer
+walrus_pgbouncer_port: 6432
+walrus_pgbouncer_upstream_host: walrus-haproxy
+walrus_pgbouncer_upstream_port: "{{ walrus_haproxy_primary_port }}"
+walrus_pgbouncer_pool_mode: transaction
+walrus_pgbouncer_max_client_conn: 200
+walrus_pgbouncer_default_pool_size: 20
+walrus_pgbouncer_reserve_pool_size: 5
+#auth_query ходит через тот же upstream. auth_user - отдельная служебная роль:
+#она есть в userlist.txt (pgbouncer иначе не сможет подключиться к Postgres),
+#а пароли всех прикладных ролей отдаёт SECURITY DEFINER-функция из seed-data.
+#Поэтому userlist.txt не содержит паролей postgres/walrus_admin и не устаревает
+#при добавлении новых ролей.
+walrus_pgbouncer_auth_user: walrus_pgbouncer_auth
+walrus_pgbouncer_auth_password: "walrus_pgbouncer_auth"
+walrus_pgbouncer_auth_dbname: postgres
+
 #--- учётные записи лаборатории --------------------------------------------
 walrus_superuser_name: postgres
 walrus_superuser_password: "walrus"

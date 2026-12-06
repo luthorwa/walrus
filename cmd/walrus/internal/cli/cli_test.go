@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"io"
 	"strings"
 	"testing"
@@ -119,13 +120,42 @@ func TestRecheckTimeout_Fallback(t *testing.T) {
 }
 
 func TestIsRoleTarget(t *testing.T) {
-	for _, target := range []string{roleNamePrimary, roleNameReplica} {
+	for _, target := range []string{roleNamePrimary, roleNameReplica, roleNamePgbouncer} {
 		if !isRoleTarget(target) {
 			t.Fatalf("%q должна считаться ролью", target)
 		}
 	}
 	if isRoleTarget("walrus-pg1") {
 		t.Fatal("имя контейнера не должно считаться ролью")
+	}
+}
+
+// PgBouncer - отдельный псевдо-узел: SQL через localhost:6432, shell в
+// контейнер walrus-pgbouncer. Он не должен попадать в перебор primary/replica.
+func TestPgbouncerTargetResolution(t *testing.T) {
+	nodes, err := parseNodeOverrides(nil)
+	if err != nil {
+		t.Fatalf("parseNodeOverrides: %v", err)
+	}
+	if _, ok := nodes[pgbouncerContainerName]; ok {
+		t.Fatal("pgbouncer не должен входить в карту PostgreSQL-узлов")
+	}
+
+	a := newDockerAdapter(nil, nodes, nil)
+	name, err := a.Resolve(context.Background(), roleNamePgbouncer)
+	if err != nil {
+		t.Fatalf("Resolve(pgbouncer): %v", err)
+	}
+	if name != pgbouncerContainerName {
+		t.Fatalf("Resolve(pgbouncer) = %q, ожидалось %q", name, pgbouncerContainerName)
+	}
+
+	dsn, err := dsnFor(nodes, name)
+	if err != nil {
+		t.Fatalf("dsnFor(pgbouncer): %v", err)
+	}
+	if !strings.Contains(dsn, "localhost:6432") {
+		t.Fatalf("DSN pgbouncer = %q, ожидался localhost:6432", dsn)
 	}
 }
 

@@ -23,6 +23,14 @@ var DefaultNodes = map[string]int{
 	"walrus-pg3": 5434,
 }
 
+// auxNodes - не-PostgreSQL узлы стенда. Они НЕ входят в DefaultNodes:
+// Resolve(primary/replica) перебирает DefaultNodes и опрашивает
+// pg_is_in_recovery(); pgbouncer проксирует на primary и мог бы быть ошибочно
+// принят за него. Отдельная карта сохраняет разрешение ролей неизменным.
+var auxNodes = map[string]int{
+	pgbouncerContainerName: pgbouncerHostPort,
+}
+
 const (
 	defaultDBUser     = "postgres"
 	defaultDBPassword = "walrus"
@@ -30,8 +38,15 @@ const (
 	defaultDBHost     = "localhost"
 	defaultConnectSec = 5
 
-	roleNamePrimary = "primary"
-	roleNameReplica = "replica"
+	roleNamePrimary   = "primary"
+	roleNameReplica   = "replica"
+	roleNamePgbouncer = "pgbouncer"
+
+	// Псевдо-узел PgBouncer: SQL-шаги идут на localhost:6432, shell-шаги -
+	// в контейнер walrus-pgbouncer. Прямые цели primary/replica и явные имена
+	// контейнеров по-прежнему работают через DefaultNodes.
+	pgbouncerContainerName = "walrus-pgbouncer"
+	pgbouncerHostPort      = 6432
 
 	// fallbackRecheckTimeout - страховка для сценария без detect.
 	fallbackRecheckTimeout = 30 * time.Second
@@ -73,6 +88,9 @@ func parseNodeOverrides(specs []string) (map[string]int, error) {
 
 // nodePort возвращает хостовый порт для контейнера.
 func nodePort(nodes map[string]int, containerName string) (int, error) {
+	if port, ok := auxNodes[containerName]; ok {
+		return port, nil
+	}
 	port, ok := nodes[containerName]
 	if !ok {
 		return 0, contextf(ErrNodeNotFound, "контейнер %q не описан в карте узлов (известны: %s)",
@@ -124,5 +142,5 @@ func recheckTimeout(sc *scenario.Scenario) time.Duration {
 
 // isRoleTarget сообщает, является ли target ролью, а не именем контейнера.
 func isRoleTarget(target string) bool {
-	return target == roleNamePrimary || target == roleNameReplica
+	return target == roleNamePrimary || target == roleNameReplica || target == roleNamePgbouncer
 }

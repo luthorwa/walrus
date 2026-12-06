@@ -36,4 +36,40 @@ END;
 \$\$;
 
 GRANT pg_monitor TO {{ walrus_admin_user }};
+
+--Служебная роль для auth_query PgBouncer. Пароль этой роли - единственный,
+--который лежит в userlist.txt контейнера pgbouncer (файл 0600). Пароли
+--postgres/walrus_admin и любых будущих ролей pgbouncer получает динамически.
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '{{ walrus_pgbouncer_auth_user }}') THEN
+        CREATE ROLE {{ walrus_pgbouncer_auth_user }} LOGIN;
+    END IF;
+END;
+\$\$;
+ALTER ROLE {{ walrus_pgbouncer_auth_user }} WITH LOGIN PASSWORD '{{ walrus_pgbouncer_auth_password }}';
+
+--SECURITY DEFINER-функция отдаёт SCRAM-verifier по имени роли: у pgbouncer
+--нет прав на pg_authid, а выдавать ему superuser нельзя. search_path
+--фиксирован, EXECUTE снят с PUBLIC и выдан только auth-роли.
+CREATE OR REPLACE FUNCTION public.walrus_pgbouncer_auth(
+    in i_username text,
+    out uname text,
+    out phash text
+)
+RETURNS record AS \$\$
+BEGIN
+    SELECT rolname,
+           CASE WHEN rolvaliduntil < now() THEN NULL ELSE rolpassword END
+      FROM pg_catalog.pg_authid
+     WHERE rolname = i_username AND rolcanlogin
+      INTO uname, phash;
+    RETURN;
+END;
+\$\$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp;
+
+REVOKE ALL ON FUNCTION public.walrus_pgbouncer_auth(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.walrus_pgbouncer_auth(text) TO {{ walrus_pgbouncer_auth_user }};
 SQL

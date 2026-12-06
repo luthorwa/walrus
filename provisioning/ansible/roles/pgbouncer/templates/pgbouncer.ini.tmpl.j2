@@ -1,0 +1,49 @@
+#{{ ansible_managed }}
+#=============================================================================
+#PgBouncer проксирует на HAProxy:5000, а не на конкретный узел Patroni.
+#HAProxy уже знает, кто сейчас primary, поэтому pgbouncer не хранит топологию
+#кластера и переживает failover без перезагрузки конфигурации.
+#
+#auth_query ходит в ту же точку (HAProxy:5000) и в ту же БД postgres. Это
+#убирает статический список паролей: новых пользователей Postgres pgbouncer
+#увидит автоматически. SECURITY DEFINER-функция создаётся seed-data при
+#bootstrap и доступна только auth_user.
+#=============================================================================
+[databases]
+postgres = host=${WALRUS_PGBOUNCER_UPSTREAM_HOST} port=${WALRUS_PGBOUNCER_UPSTREAM_PORT} dbname=postgres
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = ${WALRUS_PGBOUNCER_PORT}
+unix_socket_dir = /var/run/postgresql
+
+logfile = {{ walrus_pgbouncer_log_dir }}/pgbouncer.log
+pidfile = {{ walrus_pgbouncer_run_dir }}/pgbouncer.pid
+
+;transaction pooling: серверное соединение возвращается в пул после COMMIT.
+;Каждый Step CLI выполняет один запрос на соединение, session pooling не нужен.
+pool_mode = {{ walrus_pgbouncer_pool_mode }}
+max_client_conn = {{ walrus_pgbouncer_max_client_conn }}
+default_pool_size = {{ walrus_pgbouncer_default_pool_size }}
+reserve_pool_size = {{ walrus_pgbouncer_reserve_pool_size }}
+server_idle_timeout = 60
+server_lifetime = 600
+query_wait_timeout = 30
+
+;SCRAM, как в PostgreSQL (password_encryption=scram-sha-256).
+auth_type = scram-sha-256
+auth_file = {{ walrus_pgbouncer_config_dir }}/userlist.txt
+auth_user = {{ walrus_pgbouncer_auth_user }}
+auth_query = SELECT * FROM public.walrus_pgbouncer_auth($1)
+;auth_query выполняется в postgres, чтобы функция не требовалась в каждой БД.
+auth_dbname = {{ walrus_pgbouncer_auth_dbname }}
+
+;лаборатория работает по plain TCP внутри walrus-net
+server_tls_sslmode = disable
+
+;SHOW VERSION/POOLS/STATS для healthcheck и будущих сценариев.
+;walrus_admin в userlist.txt отсутствует, поэтому вход в консоль тоже
+;проверяется через auth_query - это и есть ручная проверка динамической
+;аутентификации. auth_user оставлен администратором как аварийный доступ.
+admin_users = {{ walrus_admin_user }},{{ walrus_pgbouncer_auth_user }}
+stats_users = {{ walrus_admin_user }},{{ walrus_pgbouncer_auth_user }}

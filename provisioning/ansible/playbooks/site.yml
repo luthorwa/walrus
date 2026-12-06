@@ -7,6 +7,7 @@
 #dcs      - только DCS
 #patroni  - PostgreSQL + Patroni
 #haproxy  - только балансировщик
+#pgbouncer - только пул соединений
 - name: "Walrus :: провижининг узла лаборатории"
   hosts: all
   become: "{{ walrus_become | default(true) }}"
@@ -26,6 +27,8 @@
       when: walrus_node_role in ['all', 'dcs']
     - role: haproxy
       when: walrus_node_role in ['all', 'haproxy']
+    - role: pgbouncer
+      when: walrus_node_role in ['all', 'pgbouncer']
 
   post_tasks:
     - name: "Walrus :: состав установленного"

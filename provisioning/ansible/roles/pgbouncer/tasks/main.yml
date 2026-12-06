@@ -1,0 +1,48 @@
+- name: "pgbouncer | установить пакет"
+  ansible.builtin.apt:
+    name: "{{ walrus_pgbouncer_packages }}"
+    state: present
+    install_recommends: false
+    dpkg_options: "force-confdef,force-confold"
+
+- name: "pgbouncer | каталоги конфигурации, логов и runtime"
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ walrus_pgbouncer_user }}"
+    group: "{{ walrus_pgbouncer_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ walrus_pgbouncer_config_dir }}", mode: "0750" }
+    - { path: "{{ walrus_pgbouncer_log_dir }}", mode: "0755" }
+    - { path: "{{ walrus_pgbouncer_run_dir }}", mode: "0755" }
+
+#В контейнере итоговый pgbouncer.ini собирает entrypoint из .tmpl через envsubst:
+#так же устроен patroni.yml. Ansible подставляет только статические параметры
+#и креды auth_user, а адрес upstream/порт слушает entrypoint из окружения.
+- name: "pgbouncer | шаблон pgbouncer.ini (рендерится при старте контейнера)"
+  ansible.builtin.template:
+    src: pgbouncer.ini.tmpl.j2
+    dest: "{{ walrus_pgbouncer_config_dir }}/pgbouncer.ini.tmpl"
+    owner: "{{ walrus_pgbouncer_user }}"
+    group: "{{ walrus_pgbouncer_group }}"
+    mode: "0640"
+  notify: restart pgbouncer
+
+#userlist.txt содержит только служебного auth_user для auth_query.
+#Пароли прикладных пользователей здесь не хранятся: их отдаёт auth_query.
+- name: "pgbouncer | userlist.txt (только auth_user)"
+  ansible.builtin.template:
+    src: userlist.txt.j2
+    dest: "{{ walrus_pgbouncer_config_dir }}/userlist.txt"
+    owner: "{{ walrus_pgbouncer_user }}"
+    group: "{{ walrus_pgbouncer_group }}"
+    mode: "0600"
+  notify: restart pgbouncer
+
+- name: "pgbouncer | включить в автозапуск (только при наличии systemd)"
+  ansible.builtin.systemd:
+    name: pgbouncer
+    enabled: true
+    daemon_reload: true
+  when: walrus_manage_services | bool

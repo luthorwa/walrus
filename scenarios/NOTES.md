@@ -179,3 +179,63 @@ primary в момент, когда PostgreSQL ещё поднимается: `p
 Удержание надёжнее наблюдать по `restart_lsn` и
 `pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)`; для роста каталога нужна
 WAL-нагрузка. На детектор это не влияет - он проверяет `active = false`.
+
+## 4. PgBouncer: роль в едином образе и auth_query
+
+PgBouncer добавлен как дополнительный компонент стенда, а не замена прямых
+подключений: `walrus-pg1..3` на портах 5432/5433/5434 работают как раньше.
+Пул слушает `localhost:6432`.
+
+### Почему роль образа, а не отдельный compose-сервис
+
+Выбран вариант «ещё одна роль единого образа» (`command: ["pgbouncer"]`,
+диспетчеризация в `provisioning/docker/entrypoint.sh`). Причины:
+
+- это уже принятый паттерн `dcs | patroni | haproxy`: один образ, один набор
+  утилит (`psql`, `pgrep`, `jq`) и одна сборка Ansible;
+- отдельный образ потребовал бы второй Dockerfile/сборки и дублирования
+  провижининга, не давая ничего взамен: версия pgbouncer та же, зависимости
+  те же;
+- конфигурация всё равно рендерится при старте контейнера, как у Patroni и
+  HAProxy, поэтому «отдельный сервис» не упростил бы шаблоны.
+
+Отдельный compose-сервис — только оркестрация (имя контейнера, порт,
+healthcheck), сам процесс всё равно запускается ролью образа из
+`entrypoint-pgbouncer.sh`.
+
+### auth_query: почему HAProxy:5000 и отдельная роль
+
+`[databases] postgres` и `auth_query` смотрят на `walrus-haproxy:5000`, а не
+на конкретный `walrus-pgN`. HAProxy уже отслеживает текущего primary по REST
+API Patroni. Если смотреть на узел напрямую, pgbouncer пришлось бы учить
+топологии (или перезапускать при failover). Одна и та же точка для трафика и
+для auth_query исключает расхождение «пул думает одно, auth_query другое».
+
+Статического `userlist.txt` с паролями прикладных ролей нет. В файле лежит
+только служебная роль `walrus_pgbouncer_auth`: без её пароля pgbouncer не
+сможет подключиться к Postgres, чтобы выполнить `auth_query`. Пароли
+`postgres`, `walrus_admin` и любых будущих ролей отдаёт
+`public.walrus_pgbouncer_auth(text)` — `SECURITY DEFINER`-функция из
+`seed-data.sh.j2`, возвращающая SCRAM-verifier из `pg_authid`. Функция
+принадлежит superuser, `search_path` зафиксирован, `EXECUTE` снят с `PUBLIC`
+и выдан только auth-роли. Новая роль в Postgres становится доступна через пул
+без правки `userlist.txt` и без перезапуска pgbouncer.
+
+`auth_type = scram-sha-256` соответствует `password_encryption` кластера.
+PgBouncer 1.18 (Debian bookworm) поддерживает SCRAM pass-through: verifier
+из `auth_query` используется и для проверки клиента, и для входа в backend,
+поэтому пароли в открытом виде нигде не хранятся.
+
+### Режим пула и совместимость
+
+`pool_mode = transaction`: серверное соединение возвращается в пул после
+`COMMIT`. Каждый шаг CLI (`type: sql`) — отдельный короткий запрос, session
+pooling не нужен. Сценарии, которые полагаются на состояние сессии между
+запросами, должны явно использовать прямые цели `primary`/`replica` или имя
+контейнера.
+
+`target: pgbouncer` резолвится в `walrus-pgbouncer`, SQL идёт на
+`localhost:6432`, shell — внутрь контейнера. Псевдо-узел не входит в карту
+`DefaultNodes`, поэтому перебор `primary`/`replica` не видит пул и не может
+принять его за primary. Явные имена контейнеров и роли не изменились.
+Будущие сценарии вокруг пула помечаются `category: connection-pooling`.

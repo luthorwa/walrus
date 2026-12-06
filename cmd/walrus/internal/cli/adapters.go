@@ -87,6 +87,12 @@ func (a *dockerAdapter) Check(ctx context.Context, d scenario.Detect) (string, e
 
 // Resolve переводит роль в имя контейнера на текущий момент.
 func (a *dockerAdapter) Resolve(ctx context.Context, target string) (string, error) {
+	// PgBouncer - не член Patroni-кластера: его имя известно заранее, а
+	// pg_is_in_recovery() через пул вернул бы состояние primary и испортил
+	// разрешение ролей primary/replica.
+	if target == roleNamePgbouncer {
+		return pgbouncerContainerName, nil
+	}
 	if !isRoleTarget(target) {
 		// Имя контейнера передано явно - проверяем только, что оно известно.
 		if _, err := nodePort(a.nodes, target); err != nil {

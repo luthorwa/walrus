@@ -3,8 +3,8 @@
 #Walrus - образ узла лаборатории.
 #
 #Один образ содержит все компоненты стенда (etcd + PostgreSQL 16 + Patroni +
-#HAProxy). Роль конкретного контейнера определяется первым аргументом
-#ENTRYPOINT: etcd | patroni | haproxy.
+#HAProxy + PgBouncer). Роль конкретного контейнера определяется первым
+#аргументом ENTRYPOINT: dcs | patroni | haproxy | pgbouncer.
 #
 #Провижининг выполняется НА ЭТАПЕ СБОРКИ (Ansible, connection=local), а не при
 #старте контейнера: контейнер должен подниматься за секунды и без сети.
@@ -87,7 +87,7 @@ RUN chmod 0755 /opt/walrus/docker/*.sh \
 
 WORKDIR /var/lib/postgresql
 
-EXPOSE 2379 2380 5432 8008 5000 5001 7000
+EXPOSE 2379 2380 5432 8008 5000 5001 6432 7000
 
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/opt/walrus/docker/entrypoint.sh"]
