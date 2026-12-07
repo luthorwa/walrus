@@ -94,28 +94,57 @@ shell-шаги - в контейнер `walrus-pgbouncer`. Это псевдо-�
 ## 9. Recheck зависит от detect.timeout
 
 CLI вычисляет таймаут "проверки перед solved" как
-`max(detect.timeout, detect.poll_interval*5)`. Сценарий без `timeout`
-и с большим `poll_interval` получит длинную проверку - это ожидаемо,
-но неочевидно.
+`max(detect.timeout, detect.poll_interval*5)`, но не больше 60 секунд.
+Сценарий без `timeout` и с большим `poll_interval` получит длинную
+проверку - это ожидаемо, но неочевидно. Потолок нужен, чтобы `done` не
+превращался в трёхминутный неподвижный прогресс-бар: Recheck может честно
+ответить "ещё не исправлено" раньше, чем симптом ушёл; тогда `done`
+вызывают повторно.
 
 ## 10. Долгоживущая транзакция: shell + фоновый psql
 
 `Step.Type=sql` выполняет один запрос через `QueryValue` и возвращает
 соединение в пул - транзакция без `COMMIT` откатится. `pg_sleep(600)` внутри
 sql-шага, наоборот, повесит inject на 10 минут. Для сценариев с удержанием
-блокировки запускайте psql в фоне из `type: shell` и давайте шагу завершиться:
+блокировки запускайте psql в фоне из `type: shell` и давайте шагу завершиться.
 
-    PGAPPNAME=walrus_lock_demo_holder nohup psql -U postgres -d postgres \
-      -c "BEGIN; UPDATE ...; SELECT pg_sleep(600);" \
-      >/tmp/walrus_lock_holder.log 2>&1 &
+Единственный разрешённый способ - `setsid` плюс полный редирект и запуск из
+файла:
+
+    su postgres -c 'cat > /tmp/<name>.sh' <<'SH'
+    #!/bin/sh
+    <команда, удерживающая сессию>
+    SH
+    su postgres -c 'setsid sh /tmp/<name>.sh >/tmp/<name>.log 2>&1 &'
     sleep 1
+
+Три элемента обязательны, каждый закрывает свой отказ:
+
+- `setsid` - своя группа процессов: сессия переживает выход `sh` и не ловит
+  сигналы от `docker exec`;
+- редирект stdout и stderr в файл - иначе фоновый процесс держит поток
+  `docker exec` открытым, и `RunStep` висит до конца жизни сессии;
+- запуск из файла, а не многострочной строкой в кавычках - не нужны
+  экранирования, heredoc с quoted-делиметром не подставляет переменные.
+
+Если нужна именно "висящая" транзакция (`idle in transaction`), sleep
+выполняется на стороне клиента: psql получает `BEGIN` и `SELECT` и ждёт
+stdin, который держит `sleep`. `pg_sleep` внутри транзакции даёт
+`state = active` с `wait_event = PgSleep`, а не `idle in transaction`.
+В READ COMMITTED снимок живёт только на время оператора, поэтому для
+непустого `backend_xmin` нужен `BEGIN ISOLATION LEVEL REPEATABLE READ`.
+
+Запрещено: синхронный `pg_sleep` внутри одного `Step` в расчёте на то, что
+`RunStep` "подождёт". `RunStep` синхронный - detect начнётся только после его
+возврата, то есть сценарий не сработает вообще.
 
 Почему не добавляем новый `Step.Type` без согласования - см. `NOTES.md`.
 
-## 11. Параметрами управляет Patroni, а не ALTER SYSTEM
+## 11. Параметры Patroni: command line против ALTER SYSTEM
 
-`max_connections` и другие параметры из `bootstrap.dcs.parameters` Patroni
-передаёт в PostgreSQL через командную строку. Поэтому `ALTER SYSTEM` пишет
+Часть параметров Patroni передаёт в PostgreSQL через командную строку -
+сейчас это `max_connections`, `max_wal_senders`, `max_worker_processes` и
+другие параметры уровня кластера. Для них `ALTER SYSTEM` пишет
 `postgresql.auto.conf`, но действующее значение не меняется
 (`pg_settings.source = 'command line'`). Меняйте значение в DCS:
 
@@ -132,6 +161,15 @@ PostgreSQL поднимается. Объединяйте рестарт и за
 
 `max_connections` ниже 25 Patroni отклоняет (`IntValidator(min=25)`) и
 откатывается на 100. Минимальное допустимое значение на этом стенде - 25.
+
+Не все параметры Patroni передаёт через command line. Например,
+`shared_buffers` и `work_mem` он пишет в `postgresql.conf`
+(`pg_settings.source = 'configuration file'`). Для них `ALTER SYSTEM ...
+SET` работает: `postgresql.auto.conf` имеет приоритет над
+`postgresql.conf`, а после `pg_reload_conf()` выставляется
+`pending_restart`. Именно на этом построен
+`config-change-pending-restart`. Перед выбором способа проверяйте
+`SELECT source FROM pg_settings WHERE name = ...`.
 
 ## 12. id, title, description, category
 

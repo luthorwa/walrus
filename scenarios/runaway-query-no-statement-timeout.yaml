@@ -1,0 +1,76 @@
+# Walrus :: category: ops-incident
+#
+# РЕАЛЬНЫЙ ИНЦИДЕНТ: аналитик запустил запрос без LIMIT, роль без
+# statement_timeout. Запрос не падает и не ошибается - он просто считается,
+# выедая CPU и I/O, а потом кто-то добавляет второго такого же. Опасность не в
+# одном запросе, а в отсутствии защиты: на стенде и в проде лечится не
+# terminate, а statement_timeout на роли/базе.
+#
+# КАК ДЕТЕКТОР ОТЛИЧАЕТ ИМЕННО НАШУ СЕССИЮ: в текст запроса добавлен
+# маркер-комментарий walrus_runaway. Комментарии сохраняются в
+# pg_stat_activity.query, поэтому фильтр по подстроке надёжен и не зависит от
+# чужой активности на стенде (Patroni, healthcheck HAProxy, psql оператора).
+#
+# ПОЧЕМУ ДЕКАРТОВО ПРОИЗВЕДЕНИЕ, А НЕ pg_sleep: pg_sleep внутри запроса
+# виден как wait_event = PgSleep (то есть ожидание), а нам нужен честный
+# state = 'active' с расходом CPU. Перемножение двух generate_series по
+# 100000 даёт порядка 10 в 10 строк - это минуты счёта без записи на диск и
+# без WAL.
+
+id: 75
+category: ops-incident
+title: runaway-query-no-statement-timeout
+description: "Неконтролируемый запрос без statement_timeout"
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |-
+      su postgres -c 'cat > /tmp/walrus_runaway.sql' <<'SQL'
+      /* walrus_runaway */
+      SELECT count(*) FROM generate_series(1, 100000) a
+        CROSS JOIN generate_series(1, 100000) b;
+      SQL
+      su postgres -c 'setsid psql -X -q -d postgres -f /tmp/walrus_runaway.sql >/tmp/walrus_runaway.log 2>&1 &'
+      sleep 2
+
+detect:
+  - type: sql
+    target: primary
+    query: |-
+      SELECT count(*) FROM pg_stat_activity
+      WHERE state = 'active'
+        AND query LIKE '%walrus_runaway%'
+        AND now() - query_start > interval '10 seconds'
+        AND pid <> pg_backend_pid()
+    expect_not: "0"
+    poll_interval: 2s
+    timeout: 40s
+
+hints:
+  - "CPU и дисковое чтение выросли, а ошибок нет. Найди в pg_stat_activity сессии в state = 'active' с большим now() - query_start: SELECT pid, state, now() - query_start AS running, query FROM pg_stat_activity WHERE state = 'active' ORDER BY 3 DESC."
+  - "У этого запроса нет ни LIMIT, ни statement_timeout, поэтому он будет считаться до конца сам по себе. Посмотри его текст: декартово произведение двух generate_series, ни один из них не ограничен."
+  - "Заверши его: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%walrus_runaway%' AND state = 'active'; И поставь защиту, иначе следующий запуск повторит историю: ALTER DATABASE <db> SET statement_timeout = '30s'; (для отдельной роли - ALTER ROLE)."
+
+resolve:
+  - type: shell
+    target: walrus-pg1
+    cmd: |-
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE query LIKE '%walrus_runaway%' AND pid <> pg_backend_pid();
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |-
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE query LIKE '%walrus_runaway%' AND pid <> pg_backend_pid();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |-
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE query LIKE '%walrus_runaway%' AND pid <> pg_backend_pid();
+      SQL

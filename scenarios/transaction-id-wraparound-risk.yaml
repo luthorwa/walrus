@@ -1,0 +1,122 @@
+# Walrus :: category: ops-incident
+#
+# РЕАЛЬНЫЙ ИНЦИДЕНТ: на офлайн-реплику или на стенд с "временным" отключением
+# autovacuum забыли вернуть автовакуум. Ничего не падает, метрики чистые,
+# алерты тихие - просто age(datfrozenxid) растёт, а в логах один раз
+# появляется предупреждение, которое никто не читает. Дальше либо остановка
+# кластера на защите от wraparound, либо emergency-морозка, которая
+# заканчивается недоступностью.
+#
+# ПОЧЕМУ ФОНОВАЯ НАГРУЗКА НУЖНА: без расхода xid age(datfrozenxid) не растёт,
+# а 200 миллионов транзакций (естественный порог wraparound) на учебном
+# стенде за минуты не набрать. Поэтому детектор смотрит не на абсолютное
+# значение, а на ПРИРОСТ относительно baseline, снятого в том же inject:
+# порог 20000 транзакций.
+#
+# ПОЧЕМУ BASELINE В ТАБЛИЦЕ: на прогретом стенде age(datfrozenxid) уже может
+# быть больше любого абсолютного порога, и тогда фиксированный expect_not
+# сработал бы до инъекции. Самоотносительный порог убирает зависимость от
+# предыстории стенда; заодно снимается риск ложного срабатывания.
+#
+# autovacuum имеет контекст sighup, поэтому ALTER SYSTEM плюс
+# pg_reload_conf(). Рестарт не нужен - проверено, в отличие от первой
+# версии ТЗ.
+#
+# РЕЗОЛВИНГ: инъекция и детект на primary. Нагрузка специально пишет в
+# служебную таблицу walrus_xid_sink, чтобы потом её можно было остановить по
+# шаблону и удалить. Cleanup и VACUUM FREEZE - только на primary: на реплике
+# запись запрещена, и DROP там вернул бы ошибку read-only.
+#
+# ПОРОГ 20000: если на мощной машине фоновый шум даёт прирост быстрее, порог
+# поднимают до 50000 одной строкой в detect - время прогона вырастет
+# пропорционально.
+
+id: 73
+category: ops-incident
+title: transaction-id-wraparound-risk
+description: "Риск transaction ID wraparound: autovacuum выключен, xid растут"
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      CREATE TABLE IF NOT EXISTS walrus_xid_sink(id bigint);
+      TRUNCATE walrus_xid_sink;
+      DROP TABLE IF EXISTS walrus_xid_baseline;
+      CREATE TABLE walrus_xid_baseline(age_value bigint, taken_at timestamptz);
+      INSERT INTO walrus_xid_baseline(age_value, taken_at)
+        SELECT age(datfrozenxid), now() FROM pg_database WHERE datname = current_database();
+      ALTER SYSTEM SET autovacuum = 'off';
+      SELECT pg_reload_conf();
+      SQL
+      su postgres -c 'cat > /tmp/walrus_xid_proc.sql' <<'SQL'
+      CREATE OR REPLACE PROCEDURE walrus_xid_burn(n int) LANGUAGE plpgsql AS $$
+      BEGIN
+        FOR i IN 1..n LOOP
+          INSERT INTO walrus_xid_sink VALUES (i);
+          COMMIT;
+        END LOOP;
+      END
+      $$;
+      SQL
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1 -f /tmp/walrus_xid_proc.sql'
+  - type: shell
+    target: primary
+    cmd: |-
+      su postgres -c 'cat > /tmp/walrus_xid_run.sql' <<'SQL'
+      SET synchronous_commit = off;
+      CALL walrus_xid_burn(1000000);
+      SQL
+      su postgres -c 'setsid psql -X -q -d postgres -f /tmp/walrus_xid_run.sql >/tmp/walrus_xid_run.log 2>&1 &'
+      sleep 5
+
+detect:
+  - type: sql
+    target: primary
+    query: |-
+      SELECT count(*) FROM pg_database d
+      CROSS JOIN (SELECT age_value FROM walrus_xid_baseline LIMIT 1) b
+      WHERE d.datname = current_database()
+        AND age(datfrozenxid) - b.age_value > 20000
+    expect_not: "0"
+    poll_interval: 5s
+    timeout: 120s
+
+hints:
+  - "Ничего не падает и нагрузка небольшая, но что-то растёт. Смотри age(datfrozenxid) для текущей базы и pg_stat_activity: кто и сколько транзакций генерирует?"
+  - "autovacuum выключен (SHOW autovacuum; SELECT setting FROM pg_settings WHERE name = 'autovacuum'), поэтому счётчик xid не сбрасывается: строки не морозятся. Проверь, что там же есть служебные таблицы walrus_xid_sink и walrus_xid_baseline - по ним видно, откуда растёт счётчик."
+  - "Верни autovacuum и останови нагрузку: ALTER SYSTEM RESET autovacuum; SELECT pg_reload_conf(); (контекст sighup, рестарт не нужен), заверши сессию с CALL walrus_xid_burn, затем VACUUM (FREEZE); на primary - он морозит строки и возвращает age(datfrozenxid) вниз."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET autovacuum;
+      SELECT pg_reload_conf();
+      SQL
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE query LIKE '%walrus_xid_burn%' AND pid <> pg_backend_pid();
+      SQL
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      DROP TABLE IF EXISTS walrus_xid_sink;
+      DROP PROCEDURE IF EXISTS walrus_xid_burn(int);
+      DROP TABLE IF EXISTS walrus_xid_baseline;
+      VACUUM (FREEZE);
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET autovacuum;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET autovacuum;
+      SELECT pg_reload_conf();
+      SQL

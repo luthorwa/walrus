@@ -154,8 +154,9 @@ walrus list
 Выведет таблицу: числовой ID, короткое имя сценария (TITLE),
 человекочитаемое описание (DESCRIPTION) и ваше лучшее время (пока будет
 прочерк `-` — рекордов ещё нет; после рекорда в скобках будет число
-использованных подсказок). Сейчас в проекте 70 сценариев. Четыре —
-`ops-incident`, живые инциденты на кластере:
+использованных подсказок). Сейчас в проекте 75 сценариев. Девять —
+`ops-incident`: четыре живых инцидента на кластере (таблица ниже) и пять
+«тихих» (ID 71–75, раздел 9.7).
 
 | ID | TITLE | DESCRIPTION |
 |---|---|---|
@@ -875,6 +876,27 @@ BRIN/покрывающие индексы, расширенная статис�
 куда обычный SQL-детектор через базу `postgres` не попадает. Id 68 проверяет
 результат через SQL по таблице доказательств.
 
+### 9.7. ID 71–75, `ops-incident`: «тихие» инциденты
+
+Пять сценариев без ошибок и падений: симптом виден только в системном
+каталоге или `pg_stat_activity`. Все инъекции и детекторы смотрят на
+`primary`, откат перечисляет контейнеры явно. Долгоживущие сессии запускаются
+через `setsid` из файла с полным редиректом (см. `scenarios/README.md`,
+правило 10), поэтому `inject` возвращается за секунды.
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 71 | `synchronous-replication-stalled` | `synchronous_standby_names` ссылается на несуществующую реплику: `COMMIT` висит в `wait_event = SyncRep`, чтения работают |
+| 72 | `config-change-pending-restart` | `ALTER SYSTEM SET shared_buffers` + reload: `pending_restart = true`, в памяти старое значение, в файле новое |
+| 73 | `transaction-id-wraparound-risk` | `autovacuum=off` + поток транзакций: `age(datfrozenxid)` растёт относительно baseline, хотя ошибок нет |
+| 74 | `idle-in-transaction-blocks-vacuum` | `idle in transaction` в `REPEATABLE READ` держит `backend_xmin`: vacuum не может убрать мёртвые версии, блокировок нет |
+| 75 | `runaway-query-no-statement-timeout` | Запрос без `LIMIT` и `statement_timeout` в `state = 'active'`: CPU и I/O растут, ошибок нет |
+
+Параметры `autovacuum` и `synchronous_standby_names` Patroni не передаёт через
+командную строку, поэтому `ALTER SYSTEM` для них работает. `shared_buffers`
+Patroni пишет в `postgresql.conf`, и `postgresql.auto.conf` его перекрывает;
+для `max_connections` (id 3) такой путь по-прежнему не работает — только DCS.
+
 ---
 
 ## 10. Как добавить новый сценарий
@@ -986,7 +1008,7 @@ Docker-прогона:
 
 - сборка образа: ~1.5 минуты (Ansible + PostgreSQL + Patroni + etcd);
 - bootstrap кластера: ~15 секунд (healthcheck-и, Patroni, репликация);
-- integration-тесты и e2e по всем 70 сценариям: ~2.5 минуты
+- integration-тесты и e2e по всем 75 сценариям: ~2.5 минуты
   (сценарий 3 самый долгий: рестарт primary и восстановление конфига).
 
 Итого job занимает около 5 минут (весь workflow с `lint-and-unit` —
@@ -1011,7 +1033,7 @@ Docker-прогона:
 E2E использует обычный `bufio.Scanner` из `prompt.go`: скрипт просто подаёт
 `giveup\n` в stdin, без TTY и без специального тестового режима. Сценарии,
 для которых такой прогон давал бы ложный успех, в скрипт не добавляются —
-сейчас проходят все 70 (4 ops-incident, 5 connection-pooling и
+сейчас проходят все 75 (9 ops-incident, 5 connection-pooling и
 61 sql-correctness).
 
 Локально stand-smoke воспроизводится так:

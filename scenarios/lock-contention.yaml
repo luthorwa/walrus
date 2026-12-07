@@ -33,24 +33,37 @@ inject:
       INSERT INTO walrus_lock_demo (id, value) VALUES (1, 0)
       ON CONFLICT (id) DO NOTHING
 
-  # Держатель блокировки. psql уходит в фон: шаг shell обязан вернуться,
-  # иначе inject повиснет на pg_sleep. Соединение живёт, пока спит psql,
-  # транзакция не закоммичена - row lock удерживается.
+  # Держатель блокировки. psql уходит в фон отдельной сессией (setsid) с
+  # полным редиректом: шаг shell обязан вернуться, иначе inject повиснет на
+  # pg_sleep. Запуск из файла избавляет от экранирования и сохраняет
+  # application_name, по которому resolve находит демо-сессии.
   - type: shell
     target: primary
-    cmd: |
-      PGAPPNAME=walrus_lock_demo_holder nohup psql -U postgres -d postgres \
+    cmd: |-
+      su postgres -c 'cat > /tmp/walrus_lock_holder.sh' <<'SH'
+      #!/bin/sh
+      PGAPPNAME=walrus_lock_demo_holder \
+        setsid psql -U postgres -d postgres \
         -c "BEGIN; UPDATE walrus_lock_demo SET value = value + 1 WHERE id = 1; SELECT pg_sleep(600);" \
-        >/tmp/walrus_lock_holder.log 2>&1 &
+        >/dev/null 2>&1
+      SH
+      rm -f /tmp/walrus_lock_holder.log
+      su postgres -c 'setsid sh /tmp/walrus_lock_holder.sh >/tmp/walrus_lock_holder.log 2>&1 &'
       sleep 1
 
   # Ожидающий: его UPDATE встанет в очередь за держателем.
   - type: shell
     target: primary
-    cmd: |
-      PGAPPNAME=walrus_lock_demo_waiter nohup psql -U postgres -d postgres \
+    cmd: |-
+      su postgres -c 'cat > /tmp/walrus_lock_waiter.sh' <<'SH'
+      #!/bin/sh
+      PGAPPNAME=walrus_lock_demo_waiter \
+        setsid psql -U postgres -d postgres \
         -c "BEGIN; UPDATE walrus_lock_demo SET value = value + 1 WHERE id = 1; SELECT pg_sleep(600);" \
-        >/tmp/walrus_lock_waiter.log 2>&1 &
+        >/dev/null 2>&1
+      SH
+      rm -f /tmp/walrus_lock_waiter.log
+      su postgres -c 'setsid sh /tmp/walrus_lock_waiter.sh >/tmp/walrus_lock_waiter.log 2>&1 &'
       sleep 1
 
 detect:

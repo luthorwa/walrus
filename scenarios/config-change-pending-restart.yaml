@@ -1,0 +1,83 @@
+# Walrus :: category: ops-incident
+#
+# РЕАЛЬНЫЙ ИНЦИДЕНТ: инженер поднял shared_buffers правкой в конфиге,
+# перезагрузил конфиг, увидел "применено" и ушёл. Параметр postmaster-уровня
+# в память не попал, поведение стенда не изменилось, а следующая плановая
+# перезагрузка узла (или failover) неожиданно стартует с другим объёмом
+# памяти. Классика: SHOW показывает старое, файл - новое.
+#
+# ПОЧЕМУ В INJECT ЕСТЬ pg_reload_conf(): без перечитывания конфига флаг
+# pending_restart не выставляется вообще. ALTER SYSTEM только пишет
+# postgresql.auto.conf; pg_settings.pending_restart становится true в момент
+# обработки SIGHUP, когда значение из файла требует рестарта. Отсюда и
+# известная ловушка: "изменил конфиг, а pending_restart = false".
+#
+# ЗНАЧЕНИЕ 512MB: применяется только виртуально. Resolve сбрасывает параметр
+# ДО какого-либо рестарта, поэтому фактический объём shared memory не меняется
+# и стенд не может не подняться из-за нехватки памяти. Вручную рестартовать
+# узел до сброса не нужно - см. последнюю подсказку.
+#
+# РЕЗОЛВИНГ: инъекция и детект на primary; resolve явно по трём контейнерам,
+# потому что при failover в середине сессии флаг мог остаться на другом узле.
+#
+# ПОЧЕМУ ALTER SYSTEM ЗДЕСЬ РАБОТАЕТ: shared_buffers Patroni пишет в
+# postgresql.conf (source = 'configuration file'), а ALTER SYSTEM - в
+# postgresql.auto.conf, который имеет приоритет. Параметры, переданные
+# Patroni через командную строку (например, max_connections), так не
+# изменить - см. scenarios/README.md, правило про Patroni.
+
+id: 72
+category: ops-incident
+title: config-change-pending-restart
+description: "Конфиг изменён, но не применился: pending_restart"
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM SET shared_buffers = '512MB';
+      SELECT pg_reload_conf();
+      SQL
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT setting, pending_restart FROM pg_settings WHERE name = 'shared_buffers';
+      SQL
+      sleep 1
+
+detect:
+  - type: sql
+    target: primary
+    query: |-
+      SELECT count(*) FROM pg_settings
+      WHERE name = 'shared_buffers' AND pending_restart
+    expect_not: "0"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "В конфигурации что-то поменяли, а поведение стенда не изменилось. Спроси у самого PostgreSQL, какие параметры ждут перезапуска: SELECT name, setting, pending_restart FROM pg_settings WHERE pending_restart."
+  - "pending_restart = true: файл перечитан, но параметр применяется только при старте postmaster. Сравни SHOW shared_buffers с текущим значением в pg_settings.setting - в памяти старое, в файле новое."
+  - "Сбрось параметр и перечитай конфиг: ALTER SYSTEM RESET shared_buffers; SELECT pg_reload_conf(); Рестарт НЕ нужен: применение означает именно то, что в память попадёт другое значение, а нам нужен откат. Рестарт делают, когда хотят применить, а не когда хотят отменить."
+
+resolve:
+  - type: shell
+    target: walrus-pg1
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET shared_buffers;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET shared_buffers;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |-
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET shared_buffers;
+      SELECT pg_reload_conf();
+      SQL

@@ -1,0 +1,86 @@
+# Walrus :: category: ops-incident
+#
+# РЕАЛЬНЫЙ ИНЦИДЕНТ: приложение открыло транзакцию, сделало пару SELECT и
+# забыло про COMMIT (пул соединений без idle_in_transaction_session_timeout).
+# Сама транзакция ничего не блокирует: ни строк, ни DDL. Но она держит
+# snapshot, а значит backend_xmin, а значит vacuum не может убрать ни одну
+# мёртвую версию, которую эта транзакция "видит". Таблица пухнет, autovacuum
+# работает, плато не наступает. Найти виновника по pg_locks невозможно -
+# потому что он не блокирует, он держит.
+#
+# ПАТТЕРН "ЖИВАЯ СЕССИЯ": pg_sleep внутри транзакции даёт state = active
+# (wait_event = PgSleep), а не idle in transaction. Поэтому sleep выполняется
+# на стороне клиента: psql получает BEGIN и SELECT и дальше ждёт stdin,
+# который держит sleep. Бэкенд в это время - idle in transaction.
+#
+# ПОЧЕМУ REPEATABLE READ: в READ COMMITTED снимок живёт только на время
+# оператора, и у idle-транзакции backend_xmin пуст - vacuum она не мешает.
+# REPEATABLE READ держит снимок до конца транзакции, поэтому backend_xmin
+# остаётся непустым и горизонт действительно замораживается.
+#
+# РЕЗОЛВИНГ: инъекция на primary, откат - terminate по трём узлам: сессия
+# могла переехать при failover, а завершение чужой idle-транзакции на реплике
+# безопасно.
+
+id: 74
+category: ops-incident
+title: idle-in-transaction-blocks-vacuum
+description: "Idle-in-transaction держит xmin и блокирует vacuum"
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |-
+      su postgres -c 'cat > /tmp/walrus_idle_hold.sh' <<'SH'
+      #!/bin/sh
+      { printf 'BEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT count(*) FROM pg_class;\n'; sleep 900; } | setsid psql -X -q -d postgres -f - >/dev/null 2>&1
+      SH
+      su postgres -c 'setsid sh /tmp/walrus_idle_hold.sh >/tmp/walrus_idle_hold.log 2>&1 &'
+      sleep 3
+
+detect:
+  - type: sql
+    target: primary
+    query: |-
+      SELECT count(*) FROM pg_stat_activity
+      WHERE state = 'idle in transaction'
+        AND backend_xmin IS NOT NULL
+        AND now() - state_change > interval '10 seconds'
+        AND pid <> pg_backend_pid()
+    expect_not: "0"
+    poll_interval: 2s
+    timeout: 40s
+
+hints:
+  - "Autovacuum на месте и работает, а bloat растёт. Вопрос не в том, кто блокирует строки, а в том, кто держит старый snapshot. Смотри pg_stat_activity: state, xact_start, backend_xmin."
+  - "state = 'idle in transaction' плюс непустой backend_xmin - открытая транзакция, в которой ничего не происходит. Она не держит блокировки, но держит горизонт видимости: vacuum не может убрать мёртвые версии, которые эта транзакция всё ещё считает видимыми."
+  - "Найди её и заверши: SELECT pid, state, xact_start, backend_xmin, query FROM pg_stat_activity WHERE state = 'idle in transaction'; затем SELECT pg_terminate_backend(<pid>). На будущее в приложении ставят idle_in_transaction_session_timeout - тогда такие сессии снимаются сами."
+
+resolve:
+  - type: shell
+    target: walrus-pg1
+    cmd: |-
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE state = 'idle in transaction'
+        AND now() - state_change > interval '10 seconds'
+        AND pid <> pg_backend_pid();
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |-
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE state = 'idle in transaction'
+        AND now() - state_change > interval '10 seconds'
+        AND pid <> pg_backend_pid();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |-
+      su postgres -c 'psql -X -At -d postgres' <<'SQL'
+      SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+      WHERE state = 'idle in transaction'
+        AND now() - state_change > interval '10 seconds'
+        AND pid <> pg_backend_pid();
+      SQL

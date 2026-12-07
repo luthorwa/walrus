@@ -24,15 +24,23 @@
 
 ### Текущее решение
 
-Inject запускает psql в фоне внутри контейнера:
+Inject пишет скрипт в `/tmp` и запускает его через `setsid` с полным
+редиректом:
 
 ```sh
-PGPAPPNAME=walrus_lock_demo_holder nohup psql -U postgres -d postgres \
+su postgres -c 'cat > /tmp/walrus_lock_holder.sh' <<'SH'
+#!/bin/sh
+PGAPPNAME=walrus_lock_demo_holder \
+  setsid psql -U postgres -d postgres \
   -c "BEGIN; UPDATE walrus_lock_demo SET value = value + 1 WHERE id = 1; SELECT pg_sleep(600);" \
-  >/tmp/walrus_lock_holder.log 2>&1 &
+  >/dev/null 2>&1
+SH
+su postgres -c 'setsid sh /tmp/walrus_lock_holder.sh >/tmp/walrus_lock_holder.log 2>&1 &'
 ```
 
-`psql` живёт отдельным процессом после выхода `sh`, соединение не закрывается,
+`setsid` даёт отдельную группу процессов, полный редирект не даёт фоновому
+psql удерживать поток `docker exec`, а запуск из файла избавляет от
+экранирования. `psql` живёт после выхода `sh`, соединение не закрывается,
 транзакция остаётся открытой. Вторая фоновая сессия пытается обновить ту же
 строку и встаёт в ожидание. `sleep 1` в конце шага гарантирует, что держатель
 успел взять блокировку до старта ожидающего.
