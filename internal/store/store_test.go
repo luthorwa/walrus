@@ -2,8 +2,10 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -184,16 +186,45 @@ func TestGetActiveSession_None(t *testing.T) {
 }
 
 func TestGetActiveSession_PicksLatestUnfinished(t *testing.T) {
-	s := openTestStore(t)
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
 
-	firstID, err := s.StartSession("scn-a")
-	if err != nil {
-		t.Fatalf("StartSession: %v", err)
+	// Эмулируем БД, созданную до появления уникального индекса: тогда две
+	// незавершённые сессии могли появиться из-за гонки. При следующем Open
+	// миграция должна оставить активной последнюю, а старую закрыть как reset.
+	if _, err := s.db.Exec(`DROP INDEX sessions_single_active_idx`); err != nil {
+		t.Fatalf("DROP INDEX: %v", err)
 	}
-	secondID, err := s.StartSession("scn-b")
-	if err != nil {
-		t.Fatalf("StartSession: %v", err)
+	now := time.Now()
+	insert := func(scenarioID string, startedAt time.Time) int64 {
+		t.Helper()
+		res, err := s.db.Exec(
+			`INSERT INTO sessions (scenario_id, started_at, finished_at, status, hints_used)
+			 VALUES (?, ?, NULL, ?, 0)`,
+			scenarioID, formatTime(startedAt), StatusInProgress)
+		if err != nil {
+			t.Fatalf("insert %q: %v", scenarioID, err)
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			t.Fatalf("LastInsertId: %v", err)
+		}
+		return id
 	}
+	firstID := insert("scn-a", now.Add(-time.Minute))
+	secondID := insert("scn-b", now)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("повторный Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
 
 	active, err := s.GetActiveSession()
 	if err != nil {
@@ -204,6 +235,143 @@ func TestGetActiveSession_PicksLatestUnfinished(t *testing.T) {
 	}
 	if active.ID != secondID {
 		t.Errorf("ID = %d, ожидалась последняя сессия %d (первая: %d)", active.ID, secondID, firstID)
+	}
+
+	// Дубликат закрыт как reset: возобновить его нельзя, а оставлять
+	// in_progress -- значит нарушить инвариант уникального индекса.
+	var (
+		status     string
+		finishedAt *string
+	)
+	row := s.db.QueryRow(`SELECT status, finished_at FROM sessions WHERE id = ?`, firstID)
+	if err := row.Scan(&status, &finishedAt); err != nil {
+		t.Fatalf("чтение первой сессии: %v", err)
+	}
+	if status != StatusReset || finishedAt == nil {
+		t.Errorf("первая сессия = (%q, %v), ожидалось (%q, не NULL)", status, finishedAt, StatusReset)
+	}
+}
+
+func TestStartSession_RejectsWhenActive(t *testing.T) {
+	s := openTestStore(t)
+
+	firstID, err := s.StartSession("scn-a")
+	if err != nil {
+		t.Fatalf("первый StartSession: %v", err)
+	}
+
+	secondID, err := s.StartSession("scn-b")
+	if !errors.Is(err, ErrSessionAlreadyActive) {
+		t.Fatalf("второй StartSession: ожидался ErrSessionAlreadyActive, получено %v", err)
+	}
+	if secondID != 0 {
+		t.Errorf("id = %d, при конфликте ожидался 0", secondID)
+	}
+
+	active, err := s.GetActiveSession()
+	if err != nil {
+		t.Fatalf("GetActiveSession: %v", err)
+	}
+	if active == nil || active.ID != firstID || active.ScenarioID != "scn-a" {
+		t.Fatalf("активная сессия = %+v, ожидалась первая (id=%d, scn-a)", active, firstID)
+	}
+
+	// Вторая строка in_progress не создана даже в истории.
+	var count int
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM sessions WHERE status = ? AND finished_at IS NULL`,
+		StatusInProgress).Scan(&count); err != nil {
+		t.Fatalf("COUNT: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("активных строк = %d, ожидалась ровно 1", count)
+	}
+}
+
+func TestStartSession_Concurrent_OnlyOneSucceeds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	const workers = 16
+
+	// У каждого "процесса" своё подключение к одному файлу: один Store с
+	// SetMaxOpenConns(1) сериализовал бы вызовы сам и не проверил бы защиту
+	// на уровне БД.
+	stores := make([]*Store, workers)
+	for i := range stores {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatalf("Open #%d: %v", i, err)
+		}
+		stores[i] = s
+		t.Cleanup(func() { _ = s.Close() })
+	}
+
+	type result struct {
+		id  int64
+		err error
+	}
+
+	start := make(chan struct{}) // barrier: все горутины стартуют одновременно
+	results := make(chan result, workers)
+	var wg sync.WaitGroup
+
+	for i, s := range stores {
+		wg.Add(1)
+		go func(i int, s *Store) {
+			defer wg.Done()
+			<-start
+			id, err := s.StartSession(fmt.Sprintf("scn-%d", i))
+			results <- result{id: id, err: err}
+		}(i, s)
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	var (
+		succeeded int
+		conflicts int
+	)
+	for res := range results {
+		switch {
+		case res.err == nil:
+			succeeded++
+			if res.id <= 0 {
+				t.Errorf("успешный StartSession вернул id=%d", res.id)
+			}
+		case errors.Is(res.err, ErrSessionAlreadyActive):
+			conflicts++
+			if res.id != 0 {
+				t.Errorf("ErrSessionAlreadyActive вернул id=%d, ожидался 0", res.id)
+			}
+		default:
+			t.Errorf("неожиданная ошибка StartSession: %v", res.err)
+		}
+	}
+
+	if succeeded != 1 {
+		t.Errorf("успешных StartSession = %d, ожидался ровно 1", succeeded)
+	}
+	if conflicts != workers-1 {
+		t.Errorf("ErrSessionAlreadyActive = %d, ожидалось %d", conflicts, workers-1)
+	}
+
+	// Независимо от исхода гонки в БД ровно одна активная строка.
+	active, err := stores[0].GetActiveSession()
+	if err != nil {
+		t.Fatalf("GetActiveSession: %v", err)
+	}
+	if active == nil {
+		t.Fatal("после гонки нет активной сессии")
+	}
+	var count int
+	if err := stores[0].db.QueryRow(
+		`SELECT COUNT(*) FROM sessions WHERE status = ? AND finished_at IS NULL`,
+		StatusInProgress).Scan(&count); err != nil {
+		t.Fatalf("COUNT: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("активных строк = %d, ожидалась ровно 1", count)
 	}
 }
 

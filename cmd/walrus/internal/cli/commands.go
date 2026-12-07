@@ -209,40 +209,6 @@ func runScenario(ctx context.Context, opts *rootOptions, out io.Writer, id strin
 		errOut = io.Discard
 	}
 
-	// Незакрытая сессия (Ctrl+C, закрытый терминал, падение агента) требует
-	// решения пользователя до любых новых inject: стенд мог остаться сломанным.
-	var (
-		resumed   *store.Session
-		resumedSc *scenario.Scenario
-		giveUpNow bool
-	)
-	active, err := st.GetActiveSession()
-	if err != nil {
-		return err
-	}
-	if active != nil {
-		choice, err := handleActiveSession(prompt, out, active)
-		if err != nil {
-			return err
-		}
-		switch choice {
-		case activeSessionContinue:
-			rs, err := loadScenario(opts.scenariosDir, active.ScenarioID)
-			if err != nil {
-				return fmt.Errorf("продолжение сессии %d: сценарий %q не загружается: %w",
-					active.ID, active.ScenarioID, err)
-			}
-			resumed, resumedSc = active, rs
-		case activeSessionReset:
-			if err := st.FinishSession(active.ID, store.StatusReset, active.HintsUsed); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "Сессия %q закрыта как reset, начинаем заново.\n", active.ScenarioID)
-		case activeSessionGiveUp:
-			giveUpNow = true
-		}
-	}
-
 	client, err := docker.NewClient()
 	if err != nil {
 		return fmt.Errorf("docker: %w", err)
@@ -252,66 +218,100 @@ func runScenario(ctx context.Context, opts *rootOptions, out io.Writer, id strin
 	ui := newProgressUI(out)
 	debugOut := ui.LogWriter(opts.errOut)
 	adapter := newDockerAdapter(client, opts.nodes, debugLogger{w: debugOut})
-
-	if resumed != nil {
-		eng := engine.NewResumed(adapter, adapter, adapter, st, resumedSc,
-			resumed.ID, resumed.HintsUsed, resumed.StartedAt,
-			engine.WithLogger(debugLogger{w: debugOut}),
-		)
-		fmt.Fprintf(out, "\n[%d] %s — продолжаем прошлую попытку: подсказок уже %d, начата %s.\n",
-			resumedSc.ID, resumedSc.Title, resumed.HintsUsed, resumed.StartedAt.Format(time.RFC3339))
-		fmt.Fprintln(out, "Разберитесь со стендом. Команды: hint | done | giveup")
-		return solveLoop(ctx, eng, resumedSc, st, prompt, out, errOut, ui)
-	}
-
-	if giveUpNow {
-		gs, err := loadScenario(opts.scenariosDir, active.ScenarioID)
-		if err != nil {
-			// Сценарий переименован/удалён: стенд восстановить нечем, но
-			// сессию всё равно закрываем, иначе она будет висеть вечно.
-			if ferr := st.FinishSession(active.ID, store.StatusGaveUp, active.HintsUsed); ferr != nil {
-				return ferr
-			}
-			fmt.Fprintf(out, "Сессия %q закрыта как gave_up; сценарий больше не найден, resolve пропущен.\n",
-				active.ScenarioID)
-			return nil
-		}
-		eng := engine.NewResumed(adapter, adapter, adapter, st, gs,
-			active.ID, active.HintsUsed, active.StartedAt,
-			engine.WithLogger(debugLogger{w: debugOut}),
-		)
-		printSolution(out, gs)
-		fctx, cancel := finishContext(ctx)
-		defer cancel()
-		_, ferr := eng.Finish(fctx, store.StatusGaveUp)
-		if !reportFinishError(errOut, ferr) {
-			fmt.Fprintln(out)
-			fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
-				formatSeconds(int(eng.Elapsed().Seconds())))
-		}
-		return nil
-	}
-
 	progress := newRunProgress(len(sc.Inject), ui.Redraw)
-	stopProgress := ui.Start(progress.Line)
 
-	eng := engine.New(adapter, adapter, adapter, st, sc,
-		engine.WithLogger(debugLogger{w: debugOut}),
-		engine.WithProgress(progress.Update),
-	)
-
-	runErr := eng.Run(ctx)
-	stopProgress()
-	if runErr != nil {
-		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
-			return handleInterrupted(eng, prompt, out, errOut)
+	// Цикл нужен из-за гонки между превентивной проверкой и engine.Run:
+	// другой процесс мог создать сессию уже после GetActiveSession. Тогда
+	// StartSession вернёт ErrSessionAlreadyActive, и мы показываем тот же
+	// выбор continue/reset/giveup, что и при превентивной проверке.
+	for {
+		// Незакрытая сессия (Ctrl+C, закрытый терминал, падение агента)
+		// требует решения пользователя до любых новых inject: стенд мог
+		// остаться сломанным.
+		active, err := st.GetActiveSession()
+		if err != nil {
+			return err
 		}
-		return runErr
-	}
+		if active != nil {
+			choice, err := handleActiveSession(prompt, out, active)
+			if err != nil {
+				return err
+			}
+			switch choice {
+			case activeSessionContinue:
+				rs, err := loadScenario(opts.scenariosDir, active.ScenarioID)
+				if err != nil {
+					return fmt.Errorf("продолжение сессии %d: сценарий %q не загружается: %w",
+						active.ID, active.ScenarioID, err)
+				}
+				eng := engine.NewResumed(adapter, adapter, adapter, st, rs,
+					active.ID, active.HintsUsed, active.StartedAt,
+					engine.WithLogger(debugLogger{w: debugOut}),
+				)
+				fmt.Fprintf(out, "\n[%d] %s — продолжаем прошлую попытку: подсказок уже %d, начата %s.\n",
+					rs.ID, rs.Title, active.HintsUsed, active.StartedAt.Format(time.RFC3339))
+				fmt.Fprintln(out, "Разберитесь со стендом. Команды: hint | done | giveup")
+				return solveLoop(ctx, eng, rs, st, prompt, out, errOut, ui)
 
-	fmt.Fprintf(out, "\n[%d] %s — обнаружена проблема: %s\n", sc.ID, sc.Title, sc.Description)
-	fmt.Fprintln(out, "Разберитесь со стендом. Команды: hint | done | giveup")
-	return solveLoop(ctx, eng, sc, st, prompt, out, errOut, ui)
+			case activeSessionReset:
+				if err := st.FinishSession(active.ID, store.StatusReset, active.HintsUsed); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "Сессия %q закрыта как reset, начинаем заново.\n", active.ScenarioID)
+				continue
+
+			case activeSessionGiveUp:
+				gs, err := loadScenario(opts.scenariosDir, active.ScenarioID)
+				if err != nil {
+					// Сценарий переименован/удалён: стенд восстановить
+					// нечем, но сессию всё равно закрываем, иначе она будет
+					// висеть вечно.
+					if ferr := st.FinishSession(active.ID, store.StatusGaveUp, active.HintsUsed); ferr != nil {
+						return ferr
+					}
+					fmt.Fprintf(out, "Сессия %q закрыта как gave_up; сценарий больше не найден, resolve пропущен.\n",
+						active.ScenarioID)
+					return nil
+				}
+				eng := engine.NewResumed(adapter, adapter, adapter, st, gs,
+					active.ID, active.HintsUsed, active.StartedAt,
+					engine.WithLogger(debugLogger{w: debugOut}),
+				)
+				printSolution(out, gs)
+				fctx, cancel := finishContext(ctx)
+				defer cancel()
+				_, ferr := eng.Finish(fctx, store.StatusGaveUp)
+				if !reportFinishError(errOut, ferr) {
+					fmt.Fprintln(out)
+					fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
+						formatSeconds(int(eng.Elapsed().Seconds())))
+				}
+				return nil
+			}
+		}
+
+		stopProgress := ui.Start(progress.Line)
+		eng := engine.New(adapter, adapter, adapter, st, sc,
+			engine.WithLogger(debugLogger{w: debugOut}),
+			engine.WithProgress(progress.Update),
+		)
+		runErr := eng.Run(ctx)
+		stopProgress()
+
+		if errors.Is(runErr, store.ErrSessionAlreadyActive) {
+			continue
+		}
+		if runErr != nil {
+			if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+				return handleInterrupted(eng, prompt, out, errOut)
+			}
+			return runErr
+		}
+
+		fmt.Fprintf(out, "\n[%d] %s — обнаружена проблема: %s\n", sc.ID, sc.Title, sc.Description)
+		fmt.Fprintln(out, "Разберитесь со стендом. Команды: hint | done | giveup")
+		return solveLoop(ctx, eng, sc, st, prompt, out, errOut, ui)
+	}
 }
 
 // solveLoop - интерактивный цикл решения после обнаружения симптома.

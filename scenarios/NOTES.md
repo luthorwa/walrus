@@ -287,3 +287,51 @@ pgbouncer прозрачно выдаёт новое серверное соед
 потеря session-scoped состояния (`TEMP TABLE`, `PREPARE`, `SET`). Если нужен
 именно разрыв клиентского соединения по простою, это `client_idle_timeout`;
 смешивать эти причины в одном сценарии не стоит.
+
+## 6. Атомарный `StartSession`: частичный UNIQUE-индекс
+
+Проверка `GetActiveSession` в CLI и последующий `StartSession` внутри
+`engine.Run` не были атомарны: два процесса `walrus run` могли оба увидеть
+"активной сессии нет" и создать по строке `in_progress`. Инвариант "не более
+одной активной сессии" теперь закреплён в схеме:
+
+```sql
+CREATE UNIQUE INDEX sessions_single_active_idx
+    ON sessions (status)
+    WHERE status = 'in_progress' AND finished_at IS NULL;
+```
+
+`StartSession` выполняет `INSERT ... ON CONFLICT DO NOTHING`; если строка не
+вставилась (`RowsAffected() == 0`), возвращается `ErrSessionAlreadyActive`.
+Данные существующей сессии вызывающий получает через `GetActiveSession`, так
+что сигнатура `StartSession(scenarioID) (int64, error)` не изменилась.
+
+### Почему не `BEGIN IMMEDIATE`
+
+`database/sql` не умеет открывать транзакцию в режиме `IMMEDIATE`
+(`BeginTx` всегда `DEFERRED`). Варианты обойти это хуже для текущего кода:
+
+- DSN-параметр `_txlock=immediate` у `modernc.org/sqlite` меняет режим ВСЕХ
+  транзакций соединения и требует переписывать формирование DSN;
+- ручной `BEGIN IMMEDIATE` через `db.Conn` обходит бухгалтерию `database/sql`
+  (нужны свои `ROLLBACK`, обработка паник и retry на `SQLITE_BUSY`).
+
+Частичный индекс декларативен: он защищает инвариант на уровне файла БД, в том
+числе от двух процессов и от прямых SQL-записей, не требует retry-цикла и
+работает с уже выставленным `PRAGMA busy_timeout = 5000`. `ON CONFLICT DO
+NOTHING` избавляет от разбора кодов `SQLITE_CONSTRAINT` конкретного драйвера.
+
+### Миграция старых БД
+
+До этого изменения уникального индекса не было, поэтому в существующем
+`state.db` могли остаться две активные строки. Перед созданием индекса
+`migrate` оставляет активной только последнюю (`started_at DESC, id DESC`), а
+остальные закрывает как `reset` с текущим `finished_at`: возобновить всё равно
+можно лишь одну, а иначе `CREATE UNIQUE INDEX` упал бы на испорченной БД.
+
+### CLI
+
+Реактивный путь (`engine.Run` → `StartSession` вернул
+`ErrSessionAlreadyActive`) и превентивная проверка `GetActiveSession` сведены
+в один цикл в `runScenario`: пользователь видит тот же выбор
+`continue`/`reset`/`giveup`, а не сырую ошибку SQLite.

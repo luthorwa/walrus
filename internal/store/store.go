@@ -80,6 +80,11 @@ var (
 	ErrInvalidArgument = errors.New("store: недопустимый аргумент")
 	// ErrClosed -- обращение к закрытому хранилищу.
 	ErrClosed = errors.New("store: хранилище закрыто")
+	// ErrSessionAlreadyActive -- попытка начать сессию, когда незавершённая
+	// сессия уже есть. Данные существующей сессии -- через GetActiveSession:
+	// сама ошибка несёт только факт конфликта, чтобы сигнатура StartSession
+	// осталась прежней.
+	ErrSessionAlreadyActive = errors.New("store: уже есть незавершённая сессия")
 )
 
 // Session -- одна попытка прохождения сценария. Поля зеркалят колонки sessions.
@@ -132,6 +137,18 @@ var schemaStatements = []string{
 		hints_used   INTEGER   NOT NULL
 	)`,
 }
+
+// uniqueActiveSessionIndex -- инвариант "не более одной активной сессии".
+//
+// Частичный UNIQUE-индекс проверяется самим SQLite, поэтому гонка между двумя
+// процессами закрывается без явных блокировок: второй INSERT конфликтует и
+// превращается в no-op (ON CONFLICT DO NOTHING), после чего StartSession
+// возвращает ErrSessionAlreadyActive. Индексируется status, а не finished_at:
+// UNIQUE в SQLite считает NULL-значения различными, а status у активной строки
+// всегда непустой.
+const uniqueActiveSessionIndex = `CREATE UNIQUE INDEX IF NOT EXISTS sessions_single_active_idx
+	ON sessions (status)
+	WHERE status = '` + StatusInProgress + `' AND finished_at IS NULL`
 
 // Open открывает (при необходимости -- создаёт) БД и применяет схему.
 //
@@ -249,6 +266,37 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("store: применение схемы: %w", err)
 		}
 	}
+	// Старые версии не запрещали две незавершённые сессии (гонка между
+	// GetActiveSession и StartSession). Перед созданием уникального индекса
+	// "лишние" активные строки закрываются как reset: возобновить всё равно
+	// можно только последнюю, а иначе CREATE UNIQUE INDEX упадёт на уже
+	// испорченной БД.
+	if err := s.closeDuplicateActiveSessions(ctx); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, uniqueActiveSessionIndex); err != nil {
+		return fmt.Errorf("store: применение схемы: %w", err)
+	}
+	return nil
+}
+
+// closeDuplicateActiveSessions оставляет активной только последнюю сессию,
+// остальные помечает как reset с текущим finished_at. На корректной БД (и на
+// повторных открытиях) обновляет ноль строк.
+func (s *Store) closeDuplicateActiveSessions(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions
+		    SET status = ?, finished_at = ?
+		  WHERE status = ? AND finished_at IS NULL
+		    AND id <> (SELECT id
+		                 FROM sessions
+		                WHERE status = ? AND finished_at IS NULL
+		                ORDER BY started_at DESC, id DESC
+		                LIMIT 1)`,
+		StatusReset, formatTime(time.Now()), StatusInProgress, StatusInProgress)
+	if err != nil {
+		return fmt.Errorf("store: закрытие дублирующих активных сессий: %w", err)
+	}
 	return nil
 }
 
@@ -282,6 +330,13 @@ func (s *Store) dbHandle() (*sql.DB, error) {
 }
 
 // StartSession создаёт новую сессию в статусе in_progress и возвращает её id.
+//
+// Атомарность "проверить отсутствие активной сессии + вставить строку"
+// обеспечивает частичный UNIQUE-индекс uniqueActiveSessionIndex: если активная
+// сессия уже есть (в этом или другом процессе), INSERT через ON CONFLICT DO
+// NOTHING не создаёт вторую строку, а StartSession возвращает
+// ErrSessionAlreadyActive. Данные существующей сессии вызывающий получает
+// через GetActiveSession.
 func (s *Store) StartSession(scenarioID string) (int64, error) {
 	scenarioID = strings.TrimSpace(scenarioID)
 	if scenarioID == "" {
@@ -294,10 +349,18 @@ func (s *Store) StartSession(scenarioID string) (int64, error) {
 
 	res, err := db.ExecContext(context.Background(),
 		`INSERT INTO sessions (scenario_id, started_at, finished_at, status, hints_used)
-		 VALUES (?, ?, NULL, ?, 0)`,
+		 VALUES (?, ?, NULL, ?, 0)
+		 ON CONFLICT DO NOTHING`,
 		scenarioID, formatTime(time.Now()), StatusInProgress)
 	if err != nil {
 		return 0, fmt.Errorf("store: старт сессии %q: %w", scenarioID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: старт сессии %q: RowsAffected: %w", scenarioID, err)
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("%w: %q", ErrSessionAlreadyActive, scenarioID)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
