@@ -82,6 +82,7 @@ func Execute() error {
 		newListCommand(opts),
 		newRunCommand(opts),
 		newResetCommand(opts),
+		newLintCommand(opts),
 	)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -123,6 +124,55 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 			return tw.Flush()
 		},
 	}
+}
+
+// newLintCommand печатает нефатальные эвристические предупреждения по сценариям.
+func newLintCommand(opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "lint [id|title]",
+		Short: "Эвристические предупреждения по сценариям",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return lintScenarios(cmd.OutOrStdout(), opts.scenariosDir, args)
+		},
+	}
+}
+
+func lintScenarios(out io.Writer, dir string, args []string) error {
+	scs, err := scenario.LoadDir(dir)
+	if err != nil {
+		return err
+	}
+
+	selected := scs
+	if len(args) == 1 {
+		sc, err := findScenario(scs, args[0])
+		if err != nil {
+			return err
+		}
+		selected = []*scenario.Scenario{sc}
+	}
+
+	total := 0
+	for _, sc := range selected {
+		warnings := sc.Lint()
+		if len(warnings) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "%d  %s\n", sc.ID, sc.Title)
+		for _, w := range warnings {
+			fmt.Fprintf(out, "  - %s\n", w)
+		}
+		fmt.Fprintln(out)
+		total += len(warnings)
+	}
+
+	if total == 0 {
+		fmt.Fprintln(out, "Предупреждений нет.")
+		return nil
+	}
+	fmt.Fprintf(out, "Всего предупреждений: %d.\n", total)
+	return nil
 }
 
 // newRunCommand запускает один сценарий.

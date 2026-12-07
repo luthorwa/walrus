@@ -762,3 +762,112 @@ func TestMatches(t *testing.T) {
 		t.Error("expect_not: равное значение не должно совпадать")
 	}
 }
+
+// --- Lint -------------------------------------------------------------------
+
+func TestLint_ApplicationNameNamespace(t *testing.T) {
+	for _, query := range []string{
+		"SELECT 1 WHERE application_name = 'walrus-pg1'",
+		"SELECT 1 WHERE application_name='walrus-pg2'",
+	} {
+		sc := &Scenario{Inject: []Step{{Type: StepTypeSQL, Target: TargetPrimary, Query: query}}}
+		warns := sc.Lint()
+		if len(warns) != 1 {
+			t.Fatalf("Lint(%q) вернул %d предупреждений: %v", query, len(warns), warns)
+		}
+		if !strings.Contains(warns[0], "application_name") {
+			t.Fatalf("предупреждение не про application_name: %q", warns[0])
+		}
+		if !strings.Contains(warns[0], "walrus-pg1") {
+			t.Fatalf("в предупреждении нет примера правильного имени: %q", warns[0])
+		}
+	}
+}
+
+func TestLint_UnmaskedPgrep(t *testing.T) {
+	for _, cmd := range []string{
+		"pgrep -f walreceiver",
+		"pkill -f 'walreceiver'",
+		"pkill -CONT -u postgres -f walreceiver",
+	} {
+		sc := &Scenario{Inject: []Step{{Type: StepTypeShell, Target: TargetReplica, Cmd: cmd}}}
+		warns := sc.Lint()
+		if len(warns) != 1 {
+			t.Fatalf("Lint(%q) вернул %d предупреждений: %v", cmd, len(warns), warns)
+		}
+		if !strings.Contains(warns[0], "самосовпадение") {
+			t.Fatalf("предупреждение не про самосовпадение: %q", warns[0])
+		}
+		if !strings.Contains(warns[0], "[w]alreceiver") {
+			t.Fatalf("в предупреждении нет примера маски: %q", warns[0])
+		}
+	}
+}
+
+func TestLint_MaskedPgrepNoWarning(t *testing.T) {
+	sc := &Scenario{Inject: []Step{{
+		Type:   StepTypeShell,
+		Target: TargetReplica,
+		Cmd:    "pkill -CONT -u postgres -f '[w]alreceiver'",
+	}}}
+	if warns := sc.Lint(); len(warns) != 0 {
+		t.Fatalf("маска [w]alreceiver не должна давать предупреждений: %v", warns)
+	}
+}
+
+func TestLint_DetectReplicaNonAggregate(t *testing.T) {
+	sc := &Scenario{Detect: []Detect{{
+		Type:   DetectTypeSQL,
+		Target: TargetReplica,
+		Query:  "SELECT state FROM pg_stat_replication",
+	}}}
+	warns := sc.Lint()
+	if len(warns) != 1 {
+		t.Fatalf("ожидалось 1 предупреждение, получено %d: %v", len(warns), warns)
+	}
+	if !strings.Contains(warns[0], "эвристика") {
+		t.Fatalf("предупреждение должно явно называть себя эвристикой: %q", warns[0])
+	}
+	if !strings.Contains(warns[0], "count(") {
+		t.Fatalf("в предупреждении нет рекомендуемого count(: %q", warns[0])
+	}
+}
+
+func TestLint_ReplicaAggregateNoWarning(t *testing.T) {
+	sc := &Scenario{Detect: []Detect{{
+		Type:   DetectTypeSQL,
+		Target: TargetReplica,
+		Query:  "SELECT count(*) FROM pg_stat_replication",
+	}}}
+	if warns := sc.Lint(); len(warns) != 0 {
+		t.Fatalf("агрегатный detect на replica не должен давать предупреждений: %v", warns)
+	}
+}
+
+func TestLint_CleanScenario(t *testing.T) {
+	sc := &Scenario{
+		Inject: []Step{{
+			Type:   StepTypeShell,
+			Target: TargetReplica,
+			Cmd:    "pkill -CONT -u postgres -f '[w]alreceiver'",
+		}},
+		Detect: []Detect{{
+			Type:   DetectTypeSQL,
+			Target: TargetReplica,
+			Query:  "SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'",
+		}},
+		Resolve: []Step{{
+			Type:   StepTypeSQL,
+			Target: TargetPrimary,
+			Query:  "SELECT pg_drop_replication_slot('orphaned_slot_demo')",
+		}},
+	}
+
+	warns := sc.Lint()
+	if warns == nil {
+		t.Fatal("Lint должен возвращать пустой слайс, а не nil")
+	}
+	if len(warns) != 0 {
+		t.Fatalf("чистый сценарий дал предупреждения: %v", warns)
+	}
+}

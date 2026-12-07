@@ -217,3 +217,70 @@ func TestFinishContext_NilParent(t *testing.T) {
 		t.Fatal("nil-родитель не должен приводить к отменённому контексту")
 	}
 }
+
+func TestLintCommand_ReportsOnlyWarnedScenarios(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("запись %s: %v", name, err)
+		}
+	}
+	write("noisy.yaml", `id: 1
+title: noisy-pgrep
+description: "Самосовпадение"
+inject:
+  - type: shell
+    target: primary
+    cmd: "pgrep -f walreceiver"
+detect:
+  - type: sql
+    target: primary
+    query: "SELECT 1"
+    expect: "1"
+    poll_interval: 1s
+`)
+	write("clean.yaml", `id: 2
+title: clean-scenario
+description: "Чистый"
+inject:
+  - type: shell
+    target: primary
+    cmd: "pgrep -f '[w]alreceiver'"
+detect:
+  - type: sql
+    target: primary
+    query: "SELECT 1"
+    expect: "1"
+    poll_interval: 1s
+`)
+
+	buf := &bytes.Buffer{}
+	cmd := newLintCommand(&rootOptions{scenariosDir: dir})
+	cmd.SetOut(buf)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("lint: %v", err)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "1  noisy-pgrep") {
+		t.Fatalf("в выводе нет сценария с предупреждением:\n%s", got)
+	}
+	if !strings.Contains(got, "самосовпадение") {
+		t.Fatalf("в выводе нет текста предупреждения:\n%s", got)
+	}
+	if strings.Contains(got, "clean-scenario") {
+		t.Fatalf("сценарий без предупреждений попал в вывод:\n%s", got)
+	}
+
+	// Фильтр по id: чистый сценарий даёт явное "Предупреждений нет".
+	buf.Reset()
+	one := newLintCommand(&rootOptions{scenariosDir: dir})
+	one.SetOut(buf)
+	one.SetArgs([]string{"2"})
+	if err := one.Execute(); err != nil {
+		t.Fatalf("lint 2: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Предупреждений нет.") {
+		t.Fatalf("фильтр по id не сработал:\n%s", buf.String())
+	}
+}
