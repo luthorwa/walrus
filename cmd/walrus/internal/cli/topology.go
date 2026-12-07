@@ -53,6 +53,13 @@ const (
 	// recheckPollFactor: сколько тиков поллинга должен покрыть Recheck,
 	// если у detect не задан Timeout (0 = "без предела" по контракту engine).
 	recheckPollFactor = 5
+	// recheckCeiling - жёсткий потолок ожидания после команды "done".
+	// Интерактивный цикл не должен превращаться в трёхминутный неподвижный
+	// прогресс-бар: transaction-id-wraparound-risk имеет detect.timeout 120s.
+	// Побочный эффект принят осознанно: Recheck может честно ответить "ещё не
+	// исправлено" раньше, чем симптом реально ушёл; пользователь вызовет done
+	// повторно. Это лучше, чем 120 секунд без обратной связи.
+	recheckCeiling = 60 * time.Second
 )
 
 // nodeNames возвращает имена узлов в стабильном порядке.
@@ -119,7 +126,10 @@ func dsnFor(nodes map[string]int, containerName string) (string, error) {
 }
 
 // recheckTimeout выводит таймаут "проверки перед solved" из характеристик
-// сценария: max(detect.Timeout, detect.PollInterval*5) по всем detect.
+// сценария: max(detect.Timeout, detect.PollInterval*5) по всем detect, но не
+// больше recheckCeiling. Timeout == 0 по контракту engine означает "без
+// предела", поэтому в этом случае таймаут задаёт PollInterval*5; если и его
+// нет - fallbackRecheckTimeout.
 func recheckTimeout(sc *scenario.Scenario) time.Duration {
 	if sc == nil {
 		return fallbackRecheckTimeout
@@ -134,10 +144,14 @@ func recheckTimeout(sc *scenario.Scenario) time.Duration {
 			out = candidate
 		}
 	}
-	if out <= 0 {
+	switch {
+	case out <= 0:
 		return fallbackRecheckTimeout
+	case out > recheckCeiling:
+		return recheckCeiling
+	default:
+		return out
 	}
-	return out
 }
 
 // isRoleTarget сообщает, является ли target ролью, а не именем контейнера.

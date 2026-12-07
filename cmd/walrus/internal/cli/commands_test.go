@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,106 @@ func TestRecheckTimeout_ReplicationLag(t *testing.T) {
 	if got <= 5*time.Second {
 		t.Fatal("recheck снова короче прежней константы - правка откатилась")
 	}
+}
+
+func TestRecheckTimeout_Ceiling(t *testing.T) {
+	tests := []struct {
+		name string
+		det  []scenario.Detect
+		want time.Duration
+	}{
+		{
+			name: "replication-lag: Timeout 45s больше PollInterval*5",
+			det:  []scenario.Detect{{Timeout: 45 * time.Second, PollInterval: 2 * time.Second}},
+			want: 45 * time.Second,
+		},
+		{
+			name: "wraparound: 120s урезается потолком до 60s",
+			det:  []scenario.Detect{{Timeout: 120 * time.Second, PollInterval: 5 * time.Second}},
+			want: 60 * time.Second,
+		},
+		{
+			name: "PollInterval доминирует: 2s против poll 5s",
+			det:  []scenario.Detect{{Timeout: 2 * time.Second, PollInterval: 5 * time.Second}},
+			want: 25 * time.Second,
+		},
+		{
+			name: "ни Timeout, ни PollInterval",
+			det:  []scenario.Detect{{}},
+			want: 30 * time.Second,
+		},
+		{
+			name: "несколько детекторов: берём максимум",
+			det: []scenario.Detect{
+				{Timeout: 10 * time.Second},
+				{PollInterval: 3 * time.Second},
+			},
+			want: 15 * time.Second,
+		},
+		{
+			name: "потолок применяется и к PollInterval*5",
+			det:  []scenario.Detect{{PollInterval: 30 * time.Second}},
+			want: 60 * time.Second,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := &scenario.Scenario{Detect: tt.det}
+			if got := recheckTimeout(sc); got != tt.want {
+				t.Fatalf("recheckTimeout = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReportFinishError(t *testing.T) {
+	t.Run("успешный откат ничего не печатает", func(t *testing.T) {
+		var buf bytes.Buffer
+		if reportFinishError(&buf, nil) {
+			t.Fatalf("reportFinishError(nil) вернул true")
+		}
+		if buf.Len() != 0 {
+			t.Fatalf("при nil ошибке что-то напечатано: %q", buf.String())
+		}
+	})
+
+	t.Run("одна ошибка: предупреждение и детали", func(t *testing.T) {
+		var buf bytes.Buffer
+		err := fmt.Errorf("resolve step 2: exit status 1")
+		if !reportFinishError(&buf, err) {
+			t.Fatalf("reportFinishError(err) вернул false")
+		}
+		out := buf.String()
+		if !strings.Contains(out, "ВНИМАНИЕ") {
+			t.Fatalf("нет предупреждения: %q", out)
+		}
+		if !strings.Contains(out, "resolve step 2") {
+			t.Fatalf("нет деталей ошибки: %q", out)
+		}
+		if !strings.Contains(out, "walrus reset") {
+			t.Fatalf("нет подсказки про reset: %q", out)
+		}
+	})
+
+	t.Run("errors.Join: печатаются все шаги", func(t *testing.T) {
+		var buf bytes.Buffer
+		err := errors.Join(
+			fmt.Errorf("walrus-pg2: exit status 1"),
+			fmt.Errorf("walrus-pg3: exit status 2"),
+		)
+		reportFinishError(&buf, err)
+		out := buf.String()
+		if !strings.Contains(out, "walrus-pg2") || !strings.Contains(out, "walrus-pg3") {
+			t.Fatalf("потерялись детали из errors.Join: %q", out)
+		}
+	})
+
+	t.Run("nil writer не паникует", func(t *testing.T) {
+		if !reportFinishError(nil, errors.New("boom")) {
+			t.Fatalf("reportFinishError(nil, err) вернул false")
+		}
+	})
 }
 
 func TestList_HeaderAndColumns(t *testing.T) {

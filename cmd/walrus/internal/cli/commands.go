@@ -201,6 +201,14 @@ func runScenario(ctx context.Context, opts *rootOptions, out io.Writer, id strin
 
 	prompt := NewPrompter(opts.in, out)
 
+	// Ошибки отката/завершения печатаем в stderr, чтобы при перенаправлении
+	// stdout они не попали в пайп вместе с результатом. В тестах errOut может
+	// быть не задан, поэтому nil заменяем на безопасный приёмник.
+	errOut := opts.errOut
+	if errOut == nil {
+		errOut = io.Discard
+	}
+
 	// Незакрытая сессия (Ctrl+C, закрытый терминал, падение агента) требует
 	// решения пользователя до любых новых inject: стенд мог остаться сломанным.
 	var (
@@ -253,7 +261,7 @@ func runScenario(ctx context.Context, opts *rootOptions, out io.Writer, id strin
 		fmt.Fprintf(out, "\n[%d] %s — продолжаем прошлую попытку: подсказок уже %d, начата %s.\n",
 			resumedSc.ID, resumedSc.Title, resumed.HintsUsed, resumed.StartedAt.Format(time.RFC3339))
 		fmt.Fprintln(out, "Разберитесь со стендом. Команды: hint | done | giveup")
-		return solveLoop(ctx, eng, resumedSc, st, prompt, out, ui)
+		return solveLoop(ctx, eng, resumedSc, st, prompt, out, errOut, ui)
 	}
 
 	if giveUpNow {
@@ -275,12 +283,12 @@ func runScenario(ctx context.Context, opts *rootOptions, out io.Writer, id strin
 		printSolution(out, gs)
 		fctx, cancel := finishContext(ctx)
 		defer cancel()
-		if _, err := eng.Finish(fctx, store.StatusGaveUp); err != nil {
-			return err
+		_, ferr := eng.Finish(fctx, store.StatusGaveUp)
+		if !reportFinishError(errOut, ferr) {
+			fmt.Fprintln(out)
+			fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
+				formatSeconds(int(eng.Elapsed().Seconds())))
 		}
-		fmt.Fprintln(out)
-		fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
-			formatSeconds(int(eng.Elapsed().Seconds())))
 		return nil
 	}
 
@@ -296,29 +304,29 @@ func runScenario(ctx context.Context, opts *rootOptions, out io.Writer, id strin
 	stopProgress()
 	if runErr != nil {
 		if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
-			return handleInterrupted(eng, prompt, out)
+			return handleInterrupted(eng, prompt, out, errOut)
 		}
 		return runErr
 	}
 
 	fmt.Fprintf(out, "\n[%d] %s — обнаружена проблема: %s\n", sc.ID, sc.Title, sc.Description)
 	fmt.Fprintln(out, "Разберитесь со стендом. Команды: hint | done | giveup")
-	return solveLoop(ctx, eng, sc, st, prompt, out, ui)
+	return solveLoop(ctx, eng, sc, st, prompt, out, errOut, ui)
 }
 
 // solveLoop - интерактивный цикл решения после обнаружения симптома.
 func solveLoop(ctx context.Context, eng *engine.Engine, sc *scenario.Scenario,
-	st *store.Store, p *Prompter, out io.Writer, ui *progressUI) error {
+	st *store.Store, p *Prompter, out, errOut io.Writer, ui *progressUI) error {
 
 	for {
 		if ctx.Err() != nil {
-			return handleInterrupted(eng, p, out)
+			return handleInterrupted(eng, p, out, errOut)
 		}
 
 		line, err := p.Ask("> ")
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return handleInterrupted(eng, p, out)
+				return handleInterrupted(eng, p, out, errOut)
 			}
 			return err
 		}
@@ -360,22 +368,22 @@ func solveLoop(ctx context.Context, eng *engine.Engine, sc *scenario.Scenario,
 			} else {
 				fmt.Fprintln(out, "Полынья затянулась — симптом ушёл.")
 			}
-			return finishSolved(ctx, eng, sc, st, out)
+			return finishSolved(ctx, eng, sc, st, out, errOut)
 
 		case cmdGiveUp:
 			printSolution(out, sc)
 			fctx, cancel := finishContext(ctx)
 			defer cancel()
-			if _, err := eng.Finish(fctx, store.StatusGaveUp); err != nil {
-				return err
+			_, ferr := eng.Finish(fctx, store.StatusGaveUp)
+			if !reportFinishError(errOut, ferr) {
+				fmt.Fprintln(out)
+				fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
+					formatSeconds(int(eng.Elapsed().Seconds())))
 			}
-			fmt.Fprintln(out)
-			fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
-				formatSeconds(int(eng.Elapsed().Seconds())))
 			return nil
 
 		case cmdQuit:
-			return handleInterrupted(eng, p, out)
+			return handleInterrupted(eng, p, out, errOut)
 
 		default:
 			fmt.Fprintln(out, "Неизвестная команда. Доступно: hint | done | giveup")
@@ -415,14 +423,14 @@ func printSolution(out io.Writer, sc *scenario.Scenario) {
 }
 
 func finishSolved(ctx context.Context, eng *engine.Engine, sc *scenario.Scenario,
-	st *store.Store, out io.Writer) error {
+	st *store.Store, out, errOut io.Writer) error {
 
 	fctx, cancel := finishContext(ctx)
 	defer cancel()
 
-	improved, err := eng.Finish(fctx, store.StatusSolved)
-	if err != nil {
-		return err
+	improved, ferr := eng.Finish(fctx, store.StatusSolved)
+	if reportFinishError(errOut, ferr) {
+		return nil
 	}
 	attempt := formatSeconds(int(eng.Elapsed().Seconds()))
 	fmt.Fprintln(out)
@@ -439,6 +447,27 @@ func finishSolved(ctx context.Context, eng *engine.Engine, sc *scenario.Scenario
 	return nil
 }
 
+// reportFinishError печатает ошибку завершения сценария и возвращает true,
+// если она была. Вызывающий код обязан в этом случае не печатать сообщение
+// об успехе - иначе gave_up с упавшим resolve неотличим от успешного отката.
+//
+// Ошибку печатаем как %v: engine собирает её через errors.Join, а Join
+// разделяет сообщения переводом строки, поэтому в выводе будет по строке на
+// каждый упавший resolve-шаг. Это ровно тот уровень детализации, который
+// нужен пользователю, чтобы понять, какой узел не откатился.
+func reportFinishError(out io.Writer, err error) bool {
+	if err == nil {
+		return false
+	}
+	if out == nil {
+		out = io.Discard
+	}
+	fmt.Fprintln(out, "ВНИМАНИЕ: завершение сценария выполнено не полностью (откат или запись результата).")
+	fmt.Fprintf(out, "%v\n", err)
+	fmt.Fprintln(out, "Стенд может остаться в изменённом состоянии: проверь его вручную и при сомнениях выполни walrus reset.")
+	return true
+}
+
 // finishContext готовит контекст для cleanup-операций. Если внешний ctx уже
 // отменён, даём свежий с коротким таймаутом: иначе resolve-шаги при giveup
 // упадут мгновенно и стенд останется сломанным.
@@ -451,7 +480,7 @@ func finishContext(parent context.Context) (context.Context, context.CancelFunc)
 
 // handleInterrupted вызывается при Ctrl+C. Сессию без согласия пользователя
 // не закрываем - это решение CLI, движок задуман именно так.
-func handleInterrupted(eng *engine.Engine, p *Prompter, out io.Writer) error {
+func handleInterrupted(eng *engine.Engine, p *Prompter, out, errOut io.Writer) error {
 	fmt.Fprintln(out, "\nПрервано. Сессия остаётся незакрытой (in_progress).")
 	restore, err := p.AskYesNo("Восстановить стенд сейчас (resolve-шаги)?", true)
 	if err != nil {
@@ -463,12 +492,12 @@ func handleInterrupted(eng *engine.Engine, p *Prompter, out io.Writer) error {
 	}
 	fctx, cancel := finishContext(nil)
 	defer cancel()
-	if _, err := eng.Finish(fctx, store.StatusGaveUp); err != nil {
-		return err
+	_, ferr := eng.Finish(fctx, store.StatusGaveUp)
+	if !reportFinishError(errOut, ferr) {
+		fmt.Fprintln(out)
+		fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
+			formatSeconds(int(eng.Elapsed().Seconds())))
 	}
-	fmt.Fprintln(out)
-	fmt.Fprintf(out, "Стенд восстановлен, сессия закрыта как gave_up. Время попытки: %s.\n",
-		formatSeconds(int(eng.Elapsed().Seconds())))
 	return nil
 }
 
