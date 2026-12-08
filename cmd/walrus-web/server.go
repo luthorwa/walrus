@@ -1,0 +1,300 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/luthorwa/walrus/internal/docker"
+	"github.com/luthorwa/walrus/internal/runner"
+	"github.com/luthorwa/walrus/internal/scenario"
+	"github.com/luthorwa/walrus/internal/store"
+)
+
+const healthTimeout = 8 * time.Second
+
+type server struct {
+	cfg    config
+	store  *store.Store
+	docker *docker.Client
+	hub    *hub
+	runs   *runManager
+	mux    *http.ServeMux
+}
+
+func newServer(cfg config, st *store.Store, dc *docker.Client) *server {
+	h := newHub()
+	opts := runner.Options{
+		ScenariosDir: cfg.ScenariosDir,
+		Nodes:        cfg.Nodes,
+		DBHost:       cfg.DBHost,
+		TTY:          true,
+		Store:        st,
+		Client:       dc,
+	}
+	s := &server{
+		cfg:    cfg,
+		store:  st,
+		docker: dc,
+		hub:    h,
+		runs:   newRunManager(context.Background(), opts, h),
+		mux:    http.NewServeMux(),
+	}
+	s.routes()
+	return s
+}
+
+// setBaseContext связывает менеджер прогонов с жизненным циклом сервера.
+func (s *server) setBaseContext(ctx context.Context) {
+	s.runs.ctx = ctx
+}
+
+func (s *server) routes() {
+	s.mux.HandleFunc("GET /api/scenarios", s.handleScenarios)
+	s.mux.HandleFunc("GET /api/scenarios/{id}", s.handleScenario)
+	s.mux.HandleFunc("GET /api/cluster/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/run/status", s.handleRunStatus)
+	s.mux.HandleFunc("GET /api/run/ws", s.handleWS)
+
+	static := http.FileServer(http.Dir(s.cfg.StaticDir))
+	s.mux.Handle("/", static)
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+// --- REST -----------------------------------------------------------------
+
+type bestTimeDTO struct {
+	Seconds   int `json:"seconds"`
+	HintsUsed int `json:"hints_used"`
+}
+
+type scenarioDTO struct {
+	ID          int          `json:"id"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Category    string       `json:"category"`
+	BestTime    *bestTimeDTO `json:"best_time"`
+}
+
+type catalogDTO struct {
+	Items          []scenarioDTO  `json:"items"`
+	Categories     []string       `json:"categories"`
+	CategoryCounts map[string]int `json:"category_counts"`
+	Total          int            `json:"total"`
+}
+
+type cardDTO struct {
+	scenarioDTO
+	Hints []string `json:"hints"`
+}
+
+func (s *server) handleScenarios(w http.ResponseWriter, r *http.Request) {
+	scs, err := runner.LoadScenarios(s.cfg.ScenariosDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	categories := collectCategories(scs)
+	catCounts := make(map[string]int, len(categories))
+	for _, sc := range scs {
+		if sc.Category != "" {
+			catCounts[sc.Category]++
+		}
+	}
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
+
+	items := make([]scenarioDTO, 0, len(scs))
+	for _, sc := range scs {
+		if category != "" && sc.Category != category {
+			continue
+		}
+		if q != "" && !matchesQuery(sc, q) {
+			continue
+		}
+		dto, err := s.scenarioDTO(sc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		items = append(items, dto)
+	}
+
+	writeJSON(w, http.StatusOK, catalogDTO{
+		Items:          items,
+		Categories:     categories,
+		CategoryCounts: catCounts,
+		Total:          len(items),
+	})
+}
+
+func (s *server) handleScenario(w http.ResponseWriter, r *http.Request) {
+	ref := r.PathValue("id")
+	sc, err := runner.LoadScenario(s.cfg.ScenariosDir, ref)
+	if err != nil {
+		if errors.Is(err, runner.ErrScenarioNotFound) {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	dto, err := s.scenarioDTO(sc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	hints := sc.Hints
+	if hints == nil {
+		hints = []string{}
+	}
+	writeJSON(w, http.StatusOK, cardDTO{scenarioDTO: dto, Hints: hints})
+}
+
+func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), healthTimeout)
+	defer cancel()
+
+	health, err := runner.ClusterHealth(ctx, s.docker)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, runner.Health{
+			Healthy: false,
+			Nodes:   []runner.HealthNode{},
+			Error:   err.Error(),
+		})
+		return
+	}
+	if health.Nodes == nil {
+		health.Nodes = []runner.HealthNode{}
+	}
+	writeJSON(w, http.StatusOK, health)
+}
+
+func (s *server) handleRunStatus(w http.ResponseWriter, r *http.Request) {
+	ref, active := s.runs.Current()
+	resp := map[string]any{"active": active}
+	if active {
+		resp["scenario"] = ref
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) scenarioDTO(sc *scenario.Scenario) (scenarioDTO, error) {
+	dto := scenarioDTO{
+		ID:          sc.ID,
+		Title:       sc.Title,
+		Description: sc.Description,
+		Category:    sc.Category,
+	}
+	bt, err := s.store.GetBestTime(sc.StorageKey())
+	if err != nil {
+		return scenarioDTO{}, err
+	}
+	if bt != nil {
+		dto.BestTime = &bestTimeDTO{Seconds: bt.BestSeconds, HintsUsed: bt.HintsUsed}
+	}
+	return dto, nil
+}
+
+func collectCategories(scs []*scenario.Scenario) []string {
+	seen := make(map[string]struct{})
+	for _, sc := range scs {
+		if sc.Category != "" {
+			seen[sc.Category] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for c := range seen {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func matchesQuery(sc *scenario.Scenario, q string) bool {
+	haystack := strings.ToLower(fmt.Sprintf("%d %s %s", sc.ID, sc.Title, sc.Description))
+	return strings.Contains(haystack, q)
+}
+
+// --- WebSocket ------------------------------------------------------------
+
+var upgrader = websocket.Upgrader{
+	ReadBufferSize:  4096,
+	WriteBufferSize: 4096,
+	CheckOrigin:     func(*http.Request) bool { return true },
+}
+
+func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	client := newWSClient(conn)
+	s.hub.add(client)
+	defer func() {
+		s.hub.remove(client)
+		client.close()
+	}()
+
+	conn.SetReadLimit(64 * 1024)
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		s.handleWSMessage(client, string(data))
+	}
+}
+
+func (s *server) handleWSMessage(c *wsClient, raw string) {
+	msg := strings.TrimSpace(raw)
+	if msg == "" {
+		return
+	}
+
+	head, rest, _ := strings.Cut(msg, " ")
+	if strings.EqualFold(head, "run") {
+		ref := strings.TrimSpace(rest)
+		if ref == "" {
+			c.enqueue([]byte("\r\nИспользование: run <id|title>\r\n"))
+			return
+		}
+		err := s.runs.Start(ref)
+		switch {
+		case errors.Is(err, errRunActive):
+			c.enqueue([]byte("\r\nУже идёт активный запуск — показан текущий диалог.\r\n"))
+		case err != nil:
+			c.enqueue([]byte(fmt.Sprintf("\r\nНе удалось запустить: %v\r\n", err)))
+		}
+		return
+	}
+
+	if err := s.runs.SendLine(msg); err != nil {
+		if errors.Is(err, errNoRun) {
+			c.enqueue([]byte("\r\nНет активного запуска. Сначала: run <id|title>\r\n"))
+		}
+	}
+}
+
+// --- helpers --------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}

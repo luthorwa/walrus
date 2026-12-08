@@ -1,0 +1,13 @@
+# Контекст сборки walrus-web: не отправляем в демон лишние мегабайты.
+.git
+dist
+walrus
+walrus-web
+*.db
+.DS_Store
+opencode.json
+opencode.jsonc.json
+skills
+.design
+файлы для распределения
+cmd/walrus-web/web/vendor

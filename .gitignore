@@ -1,10 +1,19 @@
 /walrus
+/walrus-web
 /dist/
 *.db
 .walrus/
 .env
 .DS_Store
 
+#xterm.js вендорится на этапе сборки (make web-deps или Dockerfile)
+/cmd/walrus-web/web/vendor/
+
 #agent-local OpenCode config и скиллы
 /opencode.json
+/opencode.jsonc.json
 /skills/
+
+#черновики дизайна и исходные макеты (не часть поставки)
+/.design/
+/файлы для распределения/

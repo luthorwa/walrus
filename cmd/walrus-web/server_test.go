@@ -1,0 +1,154 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/luthorwa/walrus/internal/store"
+)
+
+const scenarioOne = `id: 1
+title: replication-lag
+description: "Репликация отстаёт"
+category: ops-incident
+inject:
+  - type: shell
+    target: primary
+    cmd: "echo hi"
+detect:
+  - type: sql
+    target: primary
+    query: "SELECT 1"
+    expect: "1"
+    poll_interval: 1s
+hints:
+  - "первая подсказка"
+  - "вторая подсказка"
+`
+
+const scenarioTwo = `id: 2
+title: wrong-join
+description: "JOIN теряет строки"
+category: sql-correctness
+inject:
+  - type: shell
+    target: primary
+    cmd: "echo hi"
+detect:
+  - type: sql
+    target: primary
+    query: "SELECT 1"
+    expect: "1"
+    poll_interval: 1s
+hints:
+  - "единственная подсказка"
+`
+
+func newTestServer(t *testing.T) *server {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"one.yaml": scenarioOne,
+		"two.yaml": scenarioTwo,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("запись сценария: %v", err)
+		}
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	return newServer(config{
+		ScenariosDir: dir,
+		StaticDir:    dir,
+		Nodes:        map[string]int{"walrus-pg1": 5432},
+	}, st, nil)
+}
+
+func getJSON(t *testing.T, url string, out any) int {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatalf("разбор JSON: %v", err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func TestScenariosAPI_FilterAndFields(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	var catalog catalogDTO
+	status := getJSON(t, ts.URL+"/api/scenarios?category=sql-correctness", &catalog)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	if catalog.Total != 1 || len(catalog.Items) != 1 {
+		t.Fatalf("ожидался один сценарий, получено %+v", catalog)
+	}
+	item := catalog.Items[0]
+	if item.ID != 2 || item.Title != "wrong-join" || item.Category != "sql-correctness" {
+		t.Fatalf("неверный элемент каталога: %+v", item)
+	}
+	if len(catalog.Categories) != 2 {
+		t.Fatalf("ожидались обе категории, получено %v", catalog.Categories)
+	}
+	if catalog.CategoryCounts["ops-incident"] != 1 || catalog.CategoryCounts["sql-correctness"] != 1 {
+		t.Fatalf("неверные счётчики категорий: %v", catalog.CategoryCounts)
+	}
+
+	var byQuery catalogDTO
+	getJSON(t, ts.URL+"/api/scenarios?q=lag", &byQuery)
+	if byQuery.Total != 1 || byQuery.Items[0].ID != 1 {
+		t.Fatalf("поиск q=lag вернул %+v", byQuery)
+	}
+
+	var byID catalogDTO
+	getJSON(t, ts.URL+"/api/scenarios?q=2", &byID)
+	if byID.Total != 1 || byID.Items[0].Title != "wrong-join" {
+		t.Fatalf("поиск по id вернул %+v", byID)
+	}
+}
+
+func TestScenarioDetailAPI_Hints(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	var card cardDTO
+	status := getJSON(t, ts.URL+"/api/scenarios/1", &card)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	if card.Title != "replication-lag" || len(card.Hints) != 2 {
+		t.Fatalf("неверная карточка: %+v", card)
+	}
+	if card.Hints[0] != "первая подсказка" {
+		t.Fatalf("подсказки не совпадают: %v", card.Hints)
+	}
+
+	// По title тоже можно открыть карточку.
+	var byTitle cardDTO
+	getJSON(t, ts.URL+"/api/scenarios/wrong-join", &byTitle)
+	if byTitle.ID != 2 {
+		t.Fatalf("поиск по title вернул %+v", byTitle)
+	}
+
+	if status := getJSON(t, ts.URL+"/api/scenarios/999", nil); status != http.StatusNotFound {
+		t.Fatalf("несуществующий сценарий: status = %d, ожидался 404", status)
+	}
+}

@@ -1,4 +1,4 @@
-package cli
+package runner
 
 import (
 	"bufio"
@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// Prompter - минимальный stdin-диалог на bufio.Scanner.
-// Внешние библиотеки не нужны: весь интерактив сводится к "да/нет" и строке команды.
+// Prompter - минимальный stdin-диалог на bufio.Scanner. Он не знает, откуда
+// приходят строки: CLI передаёт os.Stdin, веб-сервер - io.Pipe, в который
+// пишут подключённые вкладки. Поэтому интерактивный цикл у CLI и web общий.
 type Prompter struct {
 	sc  *bufio.Scanner
 	out io.Writer

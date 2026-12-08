@@ -9,6 +9,7 @@
 
 GO ?= go
 BIN := walrus
+WEB_BIN := walrus-web
 BINDIR ?= $(shell $(GO) env GOBIN)
 ifeq ($(BINDIR),)
 BINDIR := $(shell $(GO) env GOPATH)/bin
@@ -22,10 +23,19 @@ GOOS ?= $(shell $(GO) env GOOS)
 GOARCH ?= $(shell $(GO) env GOARCH)
 DISTNAME := $(BIN)-$(GOOS)-$(GOARCH)
 
-.PHONY: build install update dist test fmt vet clean
+.PHONY: build install update dist test fmt vet clean web web-deps
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -o $(BIN) ./cmd/walrus
+
+# Веб-интерфейс. Перед первой локальной сборкой нужен xterm.js:
+#   make web-deps
+# В Docker вендоринг выполняется стадией Dockerfile, make web-deps не нужен.
+web:
+	CGO_ENABLED=0 $(GO) build -trimpath -o $(WEB_BIN) ./cmd/walrus-web
+
+web-deps:
+	sh ./scripts/web/vendor-xterm.sh
 
 install:
 	install -d "$(BINDIR)" "$(DATADIR)/scenarios"
@@ -59,5 +69,5 @@ vet:
 	$(GO) vet ./...
 
 clean:
-	rm -f $(BIN)
+	rm -f $(BIN) $(WEB_BIN)
 	rm -rf $(DISTDIR)

@@ -12,7 +12,8 @@
 #pgbouncer  - 6432 (transaction pooling поверх haproxy:5000)
 #
 #Порты на хосте: 5432/5433/5434 (pg1/pg2/pg3), 8008/8009/8010 (REST API),
-#2379/12379/22379 (клиентские порты etcd), 6432 (PgBouncer).
+#2379/12379/22379 (клиентские порты etcd), 6432 (PgBouncer),
+#127.0.0.1:8080 (веб-интерфейс walrus-web).
 #=============================================================================
 name: walrus
 
@@ -245,3 +246,57 @@ services:
       timeout: 5s
       retries: 30
       start_period: 60s
+
+  #---------------------------------------------------------------------------
+  #Веб-интерфейс: каталог, карточки и общий терминал поверх того же runner,
+  #что и CLI.
+  #
+  #Безопасность: аутентификации нет, поэтому порт публикуется СТРОГО на
+  #loopback (127.0.0.1:8080). Любой, кто получит доступ к порту, сможет
+  #запускать сценарии и ломать стенд. Не меняйте на "8080:8080" и не
+  #пробрасывайте наружу.
+  #
+  #$HOME/.walrus монтируется, чтобы CLI и web делили один SQLite: уникальный
+  #индекс sessions_single_active_idx закрывает гонку между ними.
+  #Docker-сокет нужен движку (exec/сеть) и cluster health (patronictl).
+  #---------------------------------------------------------------------------
+  walrus-web:
+    image: walrus/web:latest
+    build:
+      context: .
+      dockerfile: cmd/walrus-web/Dockerfile
+    container_name: walrus-web
+    restart: unless-stopped
+    networks:
+      - walrus
+    depends_on:
+      pg1:
+        condition: service_started
+      pg2:
+        condition: service_started
+      pg3:
+        condition: service_started
+    environment:
+      WALRUS_WEB_ADDR: 0.0.0.0:8080
+      WALRUS_WEB_STATIC_DIR: /app/web
+      WALRUS_SCENARIOS_DIR: /app/scenarios
+      WALRUS_STATE_DB: /data/state.db
+      #Порты PostgreSQL опубликованы на хосте; из контейнера до них доходим
+      #через host-gateway (Docker Desktop и Linux с extra_hosts).
+      WALRUS_DB_HOST: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - "${HOME}/.walrus:/data"
+      #Сценарии удобно править без пересборки. Образ всё равно содержит их
+      #копию, поэтому стенд остаётся рабочим и без bind-mount.
+      - ./scenarios:/app/scenarios:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/run/status"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s

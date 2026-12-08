@@ -1,4 +1,4 @@
-package cli
+package runner
 
 import (
 	"net"
@@ -13,10 +13,10 @@ import (
 
 // DefaultNodes - лабораторный стенд: имя контейнера -> хостовый порт.
 //
-// Порты соответствуют пробросу из provisioning/docker-compose.yml
-// (5432/5433/5434), креды - laboratory из group_vars/all.yml.
-// HAProxy (5000/5001) сознательно не используется: детектор обязан смотреть
-// на конкретный узел, а не на текущего лидера за балансировщиком.
+// Порты соответствуют пробросу из compose (5432/5433/5434), креды -
+// laboratory из group_vars/all.yml. HAProxy (5000/5001) сознательно не
+// используется: детектор обязан смотреть на конкретный узел, а не на текущего
+// лидера за балансировщиком.
 var DefaultNodes = map[string]int{
 	"walrus-pg1": 5432,
 	"walrus-pg2": 5433,
@@ -62,6 +62,11 @@ const (
 	recheckCeiling = 60 * time.Second
 )
 
+// ParseNodeOverrides применяет флаги --node name=port поверх DefaultNodes.
+func ParseNodeOverrides(specs []string) (map[string]int, error) {
+	return parseNodeOverrides(specs)
+}
+
 // nodeNames возвращает имена узлов в стабильном порядке.
 func nodeNames(nodes map[string]int) []string {
 	out := make([]string, 0, len(nodes))
@@ -106,16 +111,21 @@ func nodePort(nodes map[string]int, containerName string) (int, error) {
 	return port, nil
 }
 
-// dsnFor строит DSN к узлу через проброшенный с хоста порт.
-func dsnFor(nodes map[string]int, containerName string) (string, error) {
+// dsnFor строит DSN к узлу. host задаёт адрес, на котором опубликованы порты:
+// CLI работает на хосте (localhost), веб-сервис в контейнере - через
+// host.docker.internal.
+func dsnFor(host string, nodes map[string]int, containerName string) (string, error) {
 	port, err := nodePort(nodes, containerName)
 	if err != nil {
 		return "", err
 	}
+	if strings.TrimSpace(host) == "" {
+		host = defaultDBHost
+	}
 	u := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(defaultDBUser, defaultDBPassword),
-		Host:   net.JoinHostPort(defaultDBHost, strconv.Itoa(port)),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 		Path:   "/" + defaultDBName,
 	}
 	q := u.Query()

@@ -1,4 +1,4 @@
-package cli
+package runner
 
 import (
 	"fmt"
@@ -27,6 +27,7 @@ var walrusWaves = []string{
 
 // progressUI перерисовывает одну строку в TTY. В pipe, логах и тестах
 // (bytes.Buffer) прогресс отключается, чтобы не засорять вывод escape-кодами.
+// Веб-сервер включает его принудительно: xterm.js понимает \r и \033[K.
 //
 // Один progressUI живёт на весь run: фазы inject/detect и Recheck запускаются
 // последовательно, поэтому активная строка всегда одна. Логи движка идут через
@@ -46,8 +47,8 @@ type progressUI struct {
 	done   chan struct{}
 }
 
-func newProgressUI(out io.Writer) *progressUI {
-	return &progressUI{out: out, enabled: isTerminalWriter(out)}
+func newProgressUI(out io.Writer, enabled bool) *progressUI {
+	return &progressUI{out: out, enabled: enabled}
 }
 
 func (u *progressUI) Enabled() bool { return u.enabled }

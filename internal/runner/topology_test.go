@@ -1,4 +1,4 @@
-package cli
+package runner
 
 import (
 	"context"
@@ -49,7 +49,7 @@ func TestDSNFor_KnownNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("неожиданная ошибка: %v", err)
 	}
-	dsn, err := dsnFor(nodes, "walrus-pg2")
+	dsn, err := dsnFor("", nodes, "walrus-pg2")
 	if err != nil {
 		t.Fatalf("неожиданная ошибка: %v", err)
 	}
@@ -60,9 +60,20 @@ func TestDSNFor_KnownNode(t *testing.T) {
 	}
 }
 
+func TestDSNFor_CustomHost(t *testing.T) {
+	nodes, _ := parseNodeOverrides(nil)
+	dsn, err := dsnFor("host.docker.internal", nodes, "walrus-pg1")
+	if err != nil {
+		t.Fatalf("неожиданная ошибка: %v", err)
+	}
+	if !strings.Contains(dsn, "host.docker.internal:5432") {
+		t.Fatalf("кастомный хост не попал в DSN: %q", dsn)
+	}
+}
+
 func TestDSNFor_UnknownNode(t *testing.T) {
 	nodes, _ := parseNodeOverrides(nil)
-	if _, err := dsnFor(nodes, "walrus-pg9"); err == nil {
+	if _, err := dsnFor("", nodes, "walrus-pg9"); err == nil {
 		t.Fatal("ожидалась ошибка для неизвестного узла")
 	}
 }
@@ -141,7 +152,7 @@ func TestPgbouncerTargetResolution(t *testing.T) {
 		t.Fatal("pgbouncer не должен входить в карту PostgreSQL-узлов")
 	}
 
-	a := newDockerAdapter(nil, nodes, nil)
+	a := newDockerAdapter(nil, nodes, "", nil)
 	name, err := a.Resolve(context.Background(), roleNamePgbouncer)
 	if err != nil {
 		t.Fatalf("Resolve(pgbouncer): %v", err)
@@ -150,7 +161,7 @@ func TestPgbouncerTargetResolution(t *testing.T) {
 		t.Fatalf("Resolve(pgbouncer) = %q, ожидалось %q", name, pgbouncerContainerName)
 	}
 
-	dsn, err := dsnFor(nodes, name)
+	dsn, err := dsnFor("", nodes, name)
 	if err != nil {
 		t.Fatalf("dsnFor(pgbouncer): %v", err)
 	}

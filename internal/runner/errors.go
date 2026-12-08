@@ -1,4 +1,4 @@
-package cli
+package runner
 
 import (
 	"errors"
@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	// ErrScenarioNotFound - сценарий с таким id/title не найден в --scenarios-dir.
+	// ErrScenarioNotFound - сценарий с таким id/title не найден в каталоге.
 	ErrScenarioNotFound = errors.New("scenario not found")
 	// ErrNodeNotFound - контейнера нет в карте узлов.
 	ErrNodeNotFound = errors.New("node not found")

@@ -1,4 +1,4 @@
-package cli
+package runner
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"github.com/luthorwa/walrus/internal/scenario"
 )
 
-// Типы шагов и детекторов заданы локальными константами, чтобы CLI не зависел
-// от наличия одноимённых констант в пакете scenario.
+// Типы шагов и детекторов заданы локальными константами, чтобы пакет не
+// зависел от наличия одноимённых констант в пакете scenario.
 const (
 	stepTypeShell   = "shell"
 	stepTypeSQL     = "sql"
@@ -25,6 +25,7 @@ const (
 type dockerAdapter struct {
 	client *docker.Client
 	nodes  map[string]int
+	dbHost string
 	log    engine.Logger
 }
 
@@ -34,8 +35,8 @@ var (
 	_ engine.TopologyResolver = (*dockerAdapter)(nil)
 )
 
-func newDockerAdapter(c *docker.Client, nodes map[string]int, log engine.Logger) *dockerAdapter {
-	return &dockerAdapter{client: c, nodes: nodes, log: log}
+func newDockerAdapter(c *docker.Client, nodes map[string]int, dbHost string, log engine.Logger) *dockerAdapter {
+	return &dockerAdapter{client: c, nodes: nodes, dbHost: dbHost, log: log}
 }
 
 // RunStep выполняет шаг сценария. Target уже резолвлен движком в имя контейнера.
@@ -53,7 +54,7 @@ func (a *dockerAdapter) RunStep(ctx context.Context, step scenario.Step) error {
 		return nil
 
 	case stepTypeSQL:
-		dsn, err := dsnFor(a.nodes, step.Target)
+		dsn, err := dsnFor(a.dbHost, a.nodes, step.Target)
 		if err != nil {
 			return err
 		}
@@ -72,7 +73,7 @@ func (a *dockerAdapter) RunStep(ctx context.Context, step scenario.Step) error {
 func (a *dockerAdapter) Check(ctx context.Context, d scenario.Detect) (string, error) {
 	switch d.Type {
 	case detectTypeSQL:
-		dsn, err := dsnFor(a.nodes, d.Target)
+		dsn, err := dsnFor(a.dbHost, a.nodes, d.Target)
 		if err != nil {
 			return "", err
 		}
@@ -115,7 +116,7 @@ func (a *dockerAdapter) Resolve(ctx context.Context, target string) (string, err
 
 	var primary, replica string
 	for _, name := range nodeNames(a.nodes) {
-		dsn, err := dsnFor(a.nodes, name)
+		dsn, err := dsnFor(a.dbHost, a.nodes, name)
 		if err != nil {
 			continue
 		}
