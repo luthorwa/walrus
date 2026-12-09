@@ -246,7 +246,10 @@ func walrusWave(frame int) string {
 
 func progressBar(done, total, width int) string {
 	if total <= 0 {
+		// Неизвестный total трактуем как "прогресса ещё нет": иначе
+		// filled мог бы превысить width и strings.Repeat запаниковал бы.
 		total = 1
+		done = 0
 	}
 	if done < 0 {
 		done = 0
@@ -255,5 +258,8 @@ func progressBar(done, total, width int) string {
 		done = total
 	}
 	filled := done * width / total
+	if filled > width {
+		filled = width
+	}
 	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
 }

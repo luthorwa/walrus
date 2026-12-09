@@ -9,10 +9,11 @@
 #xterm.js вендорится на этапе сборки (make web-deps или Dockerfile)
 /cmd/walrus-web/web/vendor/
 
-#agent-local OpenCode config и скиллы
+#agent-local OpenCode config, скиллы и инструкции
 /opencode.json
 /opencode.jsonc.json
 /skills/
+/AGENTS.md
 
 #черновики дизайна и исходные макеты (не часть поставки)
 /.design/

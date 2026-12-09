@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -9,6 +10,22 @@ import (
 
 	"github.com/luthorwa/walrus/internal/scenario"
 )
+
+// Экспортируемая обёртка нужна CLI и вебу: проверяем, что она не теряет
+// sentinel-ошибку, по которой main отличает плохой --node от прочих сбоев.
+func TestParseNodeOverridesWrapper(t *testing.T) {
+	nodes, err := ParseNodeOverrides([]string{"walrus-pg1=15432"})
+	if err != nil {
+		t.Fatalf("ParseNodeOverrides: %v", err)
+	}
+	if nodes["walrus-pg1"] != 15432 {
+		t.Fatalf("переопределение не применилось: %d", nodes["walrus-pg1"])
+	}
+
+	if _, err := ParseNodeOverrides([]string{"broken"}); !errors.Is(err, ErrNodeNotFound) {
+		t.Fatalf("ошибка = %v, ожидался ErrNodeNotFound", err)
+	}
+}
 
 func TestParseNodeOverrides_Default(t *testing.T) {
 	nodes, err := parseNodeOverrides(nil)

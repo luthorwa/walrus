@@ -1,8 +1,8 @@
 # Walrus :: сценарий pgbouncer-max-client-conn-reached
 #
-# Инъекция: уменьшаем max_client_conn на самом PgBouncer до 5 и открываем
-# восемь клиентских подключений. Пять занимают слоты, три получают отказ ещё
-# на уровне прокси — до backend-пула и PostgreSQL.
+# Инъекция: уменьшаем max_client_conn на самом PgBouncer до 5 и заполняем все
+# пять клиентских слотов. Шестое подключение получает отказ ещё на уровне
+# прокси — до backend-пула и PostgreSQL.
 # Симптом: FATAL: no more connections allowed (max_client_conn).
 # Лечение: снять нагрузку и вернуть max_client_conn=200.
 #
@@ -32,19 +32,38 @@ inject:
 
       psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer \
         -tAc "RELOAD"
-      # Даём admin-подключению RELOAD закрыться, иначе один клиентский слот
-      # может быть транзитно занят и часть нагрузки не создастся.
-      sleep 1
-
-      # 5 подключений пройдут, остальные получат FATAL. Держим принятые, чтобы
-      # слоты не освободились до старта detect.
-      for i in $(seq 1 10); do
-        PGAPPNAME=walrus_pgb_maxclient_holder nohup psql -X -w -h 127.0.0.1 -p 6432 \
-          -U walrus_admin -d postgres \
-          -c "SELECT pg_sleep(600) /* walrus_pgb_maxclient_holder */" \
-          >/tmp/walrus_pgb_maxclient_$i.log 2>&1 &
-      done
+      # Само RELOAD-подключение ещё какое-то время занимает клиентский слот.
       sleep 2
+
+      # Заполняем слоты по одному, а не залпом: при одновременном старте
+      # pgbouncer отклоняет часть клиентов раньше, чем остальные успевают
+      # подключиться, и в итоге остаётся свободный слот. Тогда detect проходит
+      # в него и ложно сообщает, что симптома нет.
+      #
+      # Перед каждым новым holder'ом проверяем пробой, не заполнены ли уже
+      # все слоты. Пока проба проходит — добавляем ещё одного клиента; как
+      # только проба получила "no more connections allowed", выходим.
+      i=0
+      while [ "$i" -lt 12 ]; do
+        out=$(PGCONNECT_TIMEOUT=3 psql -X -w -h 127.0.0.1 -p 6432 \
+          -U walrus_admin -d postgres -tAc "SELECT 1" 2>&1) || true
+        case "$out" in
+          *"no more connections allowed"*) break ;;
+        esac
+        i=$((i + 1))
+        # Даём пробе закрыть сокет, иначе holder может получить отказ из-за
+        # ещё не освободившегося слота.
+        sleep 0.3
+        nohup psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres \
+          -c "SELECT pg_sleep(600) /* walrus_pgb_maxclient_holder */" \
+          >"/tmp/walrus_pgb_maxclient_$i.log" 2>&1 &
+        sleep 0.5
+      done
+      if [ "$i" -ge 12 ]; then
+        echo "не удалось заполнить max_client_conn=5" >&2
+        exit 1
+      fi
+      sleep 1
 
 detect:
   - type: shell

@@ -50,6 +50,20 @@ type Options struct {
 	// закрывает; иначе открывает свои и закрывает по завершении.
 	Client *docker.Client
 	Store  *store.Store
+
+	// Adapter, если задан, заменяет docker-адаптер и исключает обращение к
+	// Docker вообще. CLI и веб его не заполняют: поле нужно юнит-тестам,
+	// которые прогоняют orchestration Run/solveLoop без стенда.
+	Adapter Adapter
+}
+
+// Adapter объединяет три интерфейса движка, которые в проде реализует
+// dockerAdapter. Отдельный тип позволяет подменить всю Docker-зависимость
+// одной реализацией.
+type Adapter interface {
+	engine.Executor
+	engine.Checker
+	engine.TopologyResolver
 }
 
 // Run загружает сценарий и проводит его через тот же цикл, что и CLI:
@@ -93,18 +107,21 @@ func Run(ctx context.Context, opts Options, ref string) error {
 	// stdout они не попали в пайп вместе с результатом.
 	errOut := opts.ErrOut
 
-	client := opts.Client
-	if client == nil {
-		client, err = docker.NewClient()
-		if err != nil {
-			return fmt.Errorf("docker: %w", err)
-		}
-		defer client.Close()
-	}
-
 	ui := newProgressUI(out, opts.TTY || isTerminalWriter(out))
 	debugOut := ui.LogWriter(errOut)
-	adapter := newDockerAdapter(client, opts.Nodes, opts.DBHost, debugLogger{w: debugOut})
+
+	adapter := opts.Adapter
+	if adapter == nil {
+		client := opts.Client
+		if client == nil {
+			client, err = docker.NewClient()
+			if err != nil {
+				return fmt.Errorf("docker: %w", err)
+			}
+			defer client.Close()
+		}
+		adapter = newDockerAdapter(client, opts.Nodes, opts.DBHost, debugLogger{w: debugOut})
+	}
 	progress := newRunProgress(len(sc.Inject), ui.Redraw)
 
 	// Цикл нужен из-за гонки между превентивной проверкой и engine.Run:

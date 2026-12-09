@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/store"
 )
 
@@ -150,5 +151,25 @@ func TestScenarioDetailAPI_Hints(t *testing.T) {
 
 	if status := getJSON(t, ts.URL+"/api/scenarios/999", nil); status != http.StatusNotFound {
 		t.Fatalf("несуществующий сценарий: status = %d, ожидался 404", status)
+	}
+}
+
+// Без Docker-клиента health обязан вернуть 503 и валидный JSON, а не паниковать:
+// в юнит-тестах и при сломанном сокете фронтенд должен показать ошибку.
+func TestHealthAPIWithoutDocker(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	var health runner.Health
+	status := getJSON(t, ts.URL+"/api/cluster/health", &health)
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, ожидался 503", status)
+	}
+	if health.Healthy {
+		t.Fatalf("без Docker кластер не может быть healthy: %+v", health)
+	}
+	if health.Error == "" || health.Nodes == nil || len(health.Nodes) != 0 {
+		t.Fatalf("неверный ответ health: %+v", health)
 	}
 }

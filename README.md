@@ -983,8 +983,10 @@ walrus/
 ├── .github/workflows/ci.yml    # CI: lint/unit + stand smoke
 ├── cmd/walrus/                 # точка входа + CLI (cobra): list/run/reset
 │   └── internal/cli/
+├── cmd/walrus-web/             # веб-интерфейс: REST + WebSocket + xterm.js
 ├── internal/
 │   ├── engine/                 # автомат: inject → detect → hint/resolve
+│   ├── runner/                 # общий интерактивный цикл CLI и веба
 │   ├── docker/                 # Docker Engine API + pgxpool (SQL-запросы)
 │   ├── store/                  # персистентное состояние — SQLite на хосте
 │   └── scenario/               # загрузка и валидация YAML-сценариев
@@ -1035,6 +1037,12 @@ go test ./... -count=1 -race
 go test ./internal/docker/... -tags=integration -v -count=1
 ```
 
+Юнит-тесты `internal/runner` прогоняют полный цикл `Run`/`solveLoop` без
+Docker: `Options.Adapter` подменяет docker-адаптер (интерфейс
+`runner.Adapter`), `Options.Store` — временная SQLite. Поэтому ветки
+continue/reset/giveup, ошибки detect и восстановление стенда проверяются
+обычным `go test ./...`, а e2e остаётся для настоящих контейнеров.
+
 ---
 
 ## 14. CI
@@ -1059,9 +1067,11 @@ Docker не нужен, job быстрый:
 
 ### 14.2. `stand-smoke`
 
-Запускается **только** на push в `main` и вручную
-(`workflow_dispatch`), но не на pull request. Причина — стоимость
-Docker-прогона:
+Запускается на push в `main`, вручную (`workflow_dispatch`) и на pull
+request, если PR меняет `scenarios/**`, `internal/engine/**` или
+`internal/runner/**`. Список изменённых файлов вычисляет job `changes`
+(трёхточечный `git diff` с базовой веткой PR); для остальных PR
+Docker-прогон пропускается. Причина — стоимость стенда:
 
 - сборка образа: ~1.5 минуты (Ansible + PostgreSQL + Patroni + etcd);
 - bootstrap кластера: ~15 секунд (healthcheck-и, Patroni, репликация);
@@ -1069,9 +1079,9 @@ Docker-прогона:
   (сценарий 3 самый долгий: рестарт primary и восстановление конфига).
 
 Итого job занимает около 5 минут (весь workflow с `lint-and-unit` —
-около 5.5 минут). Для каждого PR это всё ещё лишний полный Docker-прогон,
-а для `main` — приемлемо. Ручной `workflow_dispatch` позволяет
-перезапустить проверку без нового коммита.
+около 5.5 минут), плюс около минуты на повторы тайминг-зависимых
+сценариев. Ручной `workflow_dispatch` позволяет перезапустить проверку
+без нового коммита.
 
 Шаги job:
 
@@ -1082,16 +1092,16 @@ Docker-прогона:
    `WALRUS_TEST_NETWORK=1`, деструктивный network-тест остаётся ручным.
 4. E2E каждого сценария из `scenarios/*.yaml` через
    `scripts/ci/e2e-scenarios.sh`: `walrus run <id>` → `giveup` в stdin →
-   проверка exit code 0, статуса `gave_up` и что кластер снова healthy
-   (1 Leader + 2 streaming Replica).
+   проверка exit code 0, строки «обнаружена проблема», статуса `gave_up`
+   и что кластер снова healthy (1 Leader + 2 streaming Replica).
 5. `docker compose down -v` в `if: always()` — стенд удаляется даже при
    падении.
 
 E2E использует обычный `bufio.Scanner` из `prompt.go`: скрипт просто подаёт
-`giveup\n` в stdin, без TTY и без специального тестового режима. Сценарии,
-для которых такой прогон давал бы ложный успех, в скрипт не добавляются —
-сейчас проходят все 75 (9 ops-incident, 5 connection-pooling и
-61 sql-correctness).
+`giveup\n` в stdin, без TTY и без специального тестового режима.
+Тайминг-зависимые сценарии повторяются, чтобы не пропустить
+недетерминированный detect: по умолчанию id 67 прогоняется 5 раз
+(`E2E_REPEAT_IDS` / `E2E_REPEAT_COUNT`).
 
 Локально stand-smoke воспроизводится так:
 

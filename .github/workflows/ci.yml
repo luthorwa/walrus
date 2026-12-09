@@ -47,14 +47,52 @@ jobs:
         run: go test ./... -count=1 -race
 
   # Стенд дорогой: сборка образа 4-6 минут, bootstrap кластера до 2 минут,
-  # integration + e2e по четырём сценариям ещё несколько минут. Поэтому job
-  # запускается только на push в main и вручную, но не на каждый PR.
+  # integration + e2e по всем сценариям ещё несколько минут. Поэтому на
+  # обычных PR он не запускается. Исключение — PR, меняющие сценарии, движок
+  # или runner: job changes вычисляет это по списку изменённых файлов и
+  # включает stand-smoke только для них. На push в main и вручную e2e
+  # запускается всегда.
+  changes:
+    name: Detect stand-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      stand: ${{ steps.filter.outputs.stand }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Для diff с merge-base нужна полная история, а не shallow clone.
+          fetch-depth: 0
+
+      - name: Filter changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          stand=false
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags origin "$BASE_REF"
+            changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
+            echo "Изменённые файлы:"
+            printf '%s\n' "$changed"
+            if printf '%s\n' "$changed" | grep -Eq '^(scenarios/|internal/engine/|internal/runner/)'; then
+              stand=true
+            fi
+          else
+            # push в main и ручной запуск: e2e нужен всегда.
+            stand=true
+          fi
+          echo "stand=$stand" >> "$GITHUB_OUTPUT"
+
   stand-smoke:
     name: Stand smoke (Docker)
-    needs: lint-and-unit
+    needs: [lint-and-unit, changes]
     if: >
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      needs.changes.outputs.stand == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

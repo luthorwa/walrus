@@ -258,10 +258,17 @@ pooling не нужен. Сценарии, которые полагаются �
 | id | title | причина сбоя |
 |---|---|---|
 | 66 | `pgbouncer-pool-exhausted` | `default_pool_size=2`, `reserve_pool_size=0`, 4 долгих клиента |
-| 67 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`, 10 клиентов |
+| 67 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`, все слоты занимаются по одному |
 | 68 | `pgbouncer-session-state-lost` | `SET` без `LOCAL` в transaction pooling + конкурирующий клиент |
 | 69 | `pgbouncer-auth-query-broken` | `auth_query` на несуществующую функцию |
 | 70 | `pgbouncer-server-idle-timeout-drops-connection` | `server_idle_timeout=2` и `TEMP TABLE` между транзакциями |
+
+> **id 67: заполнять слоты по одному.** Если запустить всех клиентов залпом,
+> PgBouncer успевает отклонить часть подключений, пока остальные ещё
+> логинятся, и один слот остаётся свободным. Тогда detect подключается в него
+> и ложно сообщает, что симптома нет. Inject занимает слоты последовательно,
+> проверяя пробой (`SELECT 1`), пока не получит `no more connections allowed`.
+> После `RELOAD` нужна пауза ~2s: само admin-подключение ещё держит слот.
 
 ### Почему понадобился `Detect.Type: shell`
 
