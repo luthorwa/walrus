@@ -26,6 +26,7 @@ type server struct {
 	docker *docker.Client
 	hub    *hub
 	runs   *runManager
+	terms  *termManager
 	mux    *http.ServeMux
 }
 
@@ -45,6 +46,7 @@ func newServer(cfg config, st *store.Store, dc *docker.Client) *server {
 		docker: dc,
 		hub:    h,
 		runs:   newRunManager(context.Background(), opts, h),
+		terms:  newTermManager(cfg),
 		mux:    http.NewServeMux(),
 	}
 	s.routes()
@@ -62,6 +64,8 @@ func (s *server) routes() {
 	s.mux.HandleFunc("GET /api/cluster/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/run/status", s.handleRunStatus)
 	s.mux.HandleFunc("GET /api/run/ws", s.handleWS)
+	s.mux.HandleFunc("POST /api/run/cancel", s.handleRunCancel)
+	s.mux.HandleFunc("GET /api/term/ws", s.handleTermWS)
 
 	static := http.FileServer(http.Dir(s.cfg.StaticDir))
 	s.mux.Handle("/", static)
@@ -190,6 +194,13 @@ func (s *server) handleRunStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleRunCancel закрывает вкладку сценария по красной кнопке. Ввод
+// закрывается первым: Prompter получает EOF и подтверждает восстановление
+// стенда по умолчанию, не дожидаясь ответа из уже закрытой вкладки.
+func (s *server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"cancelled": s.runs.Cancel()})
+}
+
 func (s *server) scenarioDTO(sc *scenario.Scenario) (scenarioDTO, error) {
 	dto := scenarioDTO{
 		ID:          sc.ID,
@@ -254,6 +265,65 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleWSMessage(client, string(data))
+	}
+}
+
+// handleTermWS открывает диагностическую PTY-сессию или подключается к уже
+// созданной по ?id=. Протокол — JSON, чтобы input, resize и probe не
+// смешивались с сырым выводом оболочки.
+func (s *server) handleTermWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	var sess *termSession
+	if id != "" {
+		sess, _ = s.terms.Get(id)
+	} else {
+		sess, err = s.terms.Create()
+	}
+	if sess == nil {
+		message := "не удалось открыть диагностическую вкладку"
+		if id != "" {
+			message = "диагностическая вкладка уже закрыта"
+		} else if err != nil {
+			message = err.Error()
+		}
+		_ = conn.WriteJSON(termMessage{Type: "error", Error: message})
+		_ = conn.Close()
+		return
+	}
+
+	client := newWSClient(conn)
+	sess.attach(client)
+	defer func() {
+		sess.detach(client)
+		client.close()
+	}()
+
+	conn.SetReadLimit(64 * 1024)
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var msg termMessage
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		switch msg.Type {
+		case "input":
+			sess.Write(msg.Data)
+		case "resize":
+			sess.Resize(msg.Cols, msg.Rows)
+		case "probe":
+			enqueueJSON(client, termMessage{Type: "state", Busy: sess.Busy()})
+		case "close":
+			sess.Close()
+			return
+		}
 	}
 }
 

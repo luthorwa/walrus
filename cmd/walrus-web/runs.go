@@ -112,6 +112,23 @@ func (m *runManager) SendLine(line string) error {
 	return ar.send(line)
 }
 
+// Cancel прерывает активный прогон. Сначала закрываем stdin: Prompter на
+// вопросе «восстановить стенд?» получит EOF и выберет безопасный ответ по
+// умолчанию, поэтому откат не зависит от уже закрытой вкладки браузера.
+func (m *runManager) Cancel() bool {
+	m.mu.Lock()
+	ar := m.active
+	m.mu.Unlock()
+	if ar == nil {
+		return false
+	}
+	ar.closeInput()
+	if ar.cancel != nil {
+		ar.cancel()
+	}
+	return true
+}
+
 func (m *runManager) Active() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

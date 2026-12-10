@@ -27,7 +27,9 @@ type config struct {
 	StateDB      string
 	DBHost       string
 	StaticDir    string
-	Nodes        map[string]int
+	// Shell — оболочка диагностических вкладок. Пусто = bash, затем /bin/sh.
+	Shell string
+	Nodes map[string]int
 }
 
 func main() {
@@ -56,6 +58,8 @@ func parseConfig() (config, error) {
 		"хост опубликованных портов PostgreSQL (localhost; в контейнере host.docker.internal)")
 	flag.StringVar(&cfg.StaticDir, "static-dir", envOrDefault("WALRUS_WEB_STATIC_DIR", "cmd/walrus-web/web"),
 		"каталог со статикой (index.html и vendor/xterm)")
+	flag.StringVar(&cfg.Shell, "shell", envOrDefault("WALRUS_SHELL", ""),
+		"оболочка диагностических вкладок (по умолчанию bash, затем /bin/sh)")
 	flag.Func("node", "переопределение узла name=port (можно несколько раз)", func(s string) error {
 		nodeSpecs = append(nodeSpecs, s)
 		return nil
@@ -118,6 +122,7 @@ func run(cfg config) error {
 	// Закрываем stdin активного прогона: Prompter получит EOF и выполнит
 	// штатное восстановление стенда вместо того, чтобы висеть до SIGKILL.
 	srv.runs.StopUsedAtShutdown()
+	srv.terms.CloseAll()
 	waitForRuns(srv.runs, 35*time.Second)
 	return nil
 }

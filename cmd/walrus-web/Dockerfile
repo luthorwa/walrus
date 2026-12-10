@@ -27,7 +27,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
         -o /out/walrus-web ./cmd/walrus-web
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+# Диагностическая вкладка — настоящая оболочка внутри контейнера. Поэтому в
+# runtime-слое нужны psql, docker CLI, pgrep и обычные утилиты; без них
+# «реальный shell» остался бы пустой оболочкой без доступа к стенду.
+RUN apk add --no-cache ca-certificates tzdata \
+        bash postgresql-client docker-cli procps less jq curl
 WORKDIR /app
 
 COPY --from=build /out/walrus-web /app/walrus-web
