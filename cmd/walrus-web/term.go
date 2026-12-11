@@ -91,12 +91,9 @@ func newTermManager(cfg config) *termManager {
 func (m *termManager) Create() (*termSession, error) {
 	shell := m.shellPath()
 
-	m.mu.Lock()
-	if len(m.sessions) >= termMaxSessions {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("открыто максимум %d диагностических вкладок", termMaxSessions)
+	if err := m.reserveSlot(); err != nil {
+		return nil, err
 	}
-	m.mu.Unlock()
 
 	id, err := newTermID()
 	if err != nil {
@@ -164,6 +161,34 @@ func (m *termManager) Get(id string) (*termSession, bool) {
 	defer m.mu.Unlock()
 	s, ok := m.sessions[id]
 	return s, ok
+}
+
+// reserveSlot проверяет лимит сессий и при необходимости вытесняет брошенные.
+// Без этого лимит считал бы вкладки, закрытые минуту назад: после закрытия
+// окна или перезагрузки страницы PTY живёт termReapAfter (чтобы вкладка
+// успела переподключиться), и новые вкладки упирались бы в «открыто
+// максимум N» при почти пустом интерфейсе.
+func (m *termManager) reserveSlot() error {
+	for {
+		m.mu.Lock()
+		if len(m.sessions) < termMaxSessions {
+			m.mu.Unlock()
+			return nil
+		}
+		var victim *termSession
+		for _, s := range m.sessions {
+			if s.abandoned() {
+				victim = s
+				break
+			}
+		}
+		m.mu.Unlock()
+		if victim == nil {
+			return fmt.Errorf("открыто максимум %d диагностических вкладок", termMaxSessions)
+		}
+		// Close снимает сессию с учёта в менеджере; цикл перепроверит лимит.
+		victim.Close()
+	}
 }
 
 func (m *termManager) Count() int {
@@ -327,6 +352,14 @@ func newTermID() (string, error) {
 		return "", fmt.Errorf("случайный id терминальной сессии: %w", err)
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// abandoned сообщает, что у сессии нет ни одного подключённого клиента:
+// вкладку закрыли или страницу перезагрузили и ещё не переподключились.
+func (s *termSession) abandoned() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.clients) == 0
 }
 
 func (s *termSession) attach(c *wsClient) {

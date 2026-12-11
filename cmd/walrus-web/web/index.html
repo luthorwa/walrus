@@ -15,13 +15,7 @@
   <header class="topbar" role="banner">
     <div class="topbar-left">
       <a href="/" class="brand" id="brand-home" aria-label="Walrus — к сценариям">
-        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="3"></rect>
-          <path d="M8.5 8v7.5l1.5 2.5"></path>
-          <path d="M15.5 8v7.5L14 18"></path>
-          <line x1="7" y1="8" x2="17" y2="8"></line>
-        </svg>
-        <span>walrus</span>
+        <img class="brand-logo" src="/walrus-logo-dark.svg" alt="Walrus" width="133" height="34">
       </a>
       <span class="topbar-divider" aria-hidden="true"></span>
       <span class="cluster-meta">pg-16.4 · local-cluster</span>
@@ -176,7 +170,7 @@
             <button type="button" class="term-btn term-btn-done" id="term-btn-done" disabled>done</button>
             <button type="button" class="term-btn term-btn-giveup" id="term-btn-giveup" disabled>giveup</button>
           </div>
-          <div class="term-hotkeys" aria-hidden="true">Enter — отправить · красная кнопка — прервать · Ctrl+L — очистить</div>
+          <div class="term-hotkeys" aria-hidden="true">Enter — отправить · повторный клик по вкладке — переименовать · Ctrl+L — очистить</div>
         </div>
       </section>
 
@@ -189,33 +183,40 @@
             <li><code>haproxy</code> — 5000 primary, 5001 replicas</li>
             <li><code>pgbouncer</code> — пул соединений на 6432</li>
             <li><code>walrus-web</code> — эта консоль, 127.0.0.1:8080, состояние в <code>~/.walrus/state.db</code></li>
+            <li><code>walrus connect</code> — pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web</li>
           </ul>
         </div>
         <div class="docs-block">
-          <h3 class="docs-title">В этой вкладке</h3>
+          <h3 class="docs-title">Команды walrus</h3>
           <dl class="docs-cmd-list">
             <div class="docs-cmd">
-              <dt><code>psql</code></dt>
-              <dd>postgres / walrus, host.docker.internal:5432</dd>
+              <dt><code>walrus list</code></dt>
+              <dd>сценарии и личные рекорды</dd>
+            </div>
+            <div class="docs-cmd">
+              <dt><code>walrus run &lt;id|title|random&gt;</code></dt>
+              <dd>запустить сценарий — в интерфейсе или CLI на хосте</dd>
             </div>
             <div class="docs-cmd">
               <dt><code>walrus connect &lt;узел&gt;</code></dt>
-              <dd>shell в контейнере: pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web</dd>
+              <dd>shell в контейнере стенда</dd>
             </div>
             <div class="docs-cmd">
-              <dt><code>walrus list</code></dt>
-              <dd>каталог сценариев</dd>
+              <dt><code>walrus lint [id|title]</code></dt>
+              <dd>предупреждения по YAML</dd>
             </div>
             <div class="docs-cmd">
-              <dt><code>docker ps</code></dt>
-              <dd>контейнеры стенда (сокет доступен)</dd>
+              <dt><code>walrus reset</code></dt>
+              <dd>пересоздать стенд — только на хосте</dd>
             </div>
           </dl>
         </div>
         <p class="docs-note">
-          Вкладка работает под пользователем <code>walrus</code> в <code>/</code> и не запускает сценарии:
-          <code>walrus run</code> и <code>walrus reset</code> доступны в интерфейсе или CLI на хосте,
-          чтобы не открыть вторую активную сессию на том же стенде.
+          Вкладка работает под пользователем <code>walrus</code> в <code>/</code>;
+          <code>psql</code> уже настроен (postgres / walrus, host.docker.internal:5432).
+          <code>walrus run</code> и <code>walrus reset</code> в ней отключены,
+          чтобы не открыть вторую активную сессию на общем стенде.
+          Пилюли <code>pg1–pg3</code> в шапке открывают вкладку с psql к этому узлу.
         </p>
       </section>
     </main>
@@ -273,6 +274,7 @@
         </div>
         <p class="session-text" id="session-text">Нет активной сессии.</p>
         <button type="button" class="btn btn-ghost session-open" id="session-open" hidden>Открыть вкладку сценария</button>
+        <button type="button" class="btn btn-ghost session-cancel" id="session-cancel" hidden>Отменить и восстановить стенд</button>
         <p class="panel-note">Все окна и CLI делят одну активную сессию. Ввод в сценарии виден во всех окнах.</p>
       </section>
     </aside>

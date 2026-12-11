@@ -23,6 +23,8 @@
   // Лимит вкладок общий: вкладка сценария плюс диагностические. Фон — это
   // состояние тех же вкладок, поэтому отдельного лимита у него нет.
   const MAX_TABS = 10;
+  // Длина имени вкладки: как у ярлыков файлов в проводниках Windows/macOS.
+  const TAB_NAME_MAX = 20;
   const TABS_KEY = "walrus.term.tabs";
 
   const state = {
@@ -42,6 +44,7 @@
     cancelling: false,
     autoRunTabFor: null,
     health: { healthy: false, nodes: [] },
+    healthSig: "",
   };
 
   const el = {
@@ -81,6 +84,7 @@
     sessionState: document.getElementById("session-state"),
     sessionText: document.getElementById("session-text"),
     sessionOpen: document.getElementById("session-open"),
+    sessionCancel: document.getElementById("session-cancel"),
 
     terminalPanel: document.getElementById("terminal-panel"),
     termTabs: document.getElementById("term-tabs"),
@@ -462,31 +466,48 @@
       { name: "pg3", role: "—", state: "" },
     ];
     const shown = nodes.length ? nodes : fallback;
-    el.nodePills.innerHTML = shown
-      .map((node) => {
-        const ok = nodeIsHealthy(node);
-        const dot = ok ? "dot-healthy" : "dot-warn";
-        const title =
-          node.name +
-          (node.host && node.host !== node.name ? " (" + node.host + ")" : "") +
-          ": " +
-          (node.role || "—") +
-          " / " +
-          (node.state || "—") +
-          (node.lag_mb != null ? " · lag " + node.lag_mb + " MB" : "");
-        return (
-          '<div class="node-pill" title="' +
-          escapeHtml(title) +
-          '"><span class="dot ' +
-          dot +
-          '" aria-hidden="true"></span><span class="node-name">' +
-          escapeHtml(node.name) +
-          '</span><span class="node-role">' +
-          escapeHtml(node.role || "—") +
-          "</span></div>"
-        );
-      })
-      .join("");
+    // Перерисовка по таймеру не должна отбирать фокус у кнопки-пилюли,
+    // поэтому DOM меняем только когда поменялись данные.
+    const sig = JSON.stringify(
+      shown.map((n) => [n.name, n.host || "", n.role || "", n.state || "", n.lag_mb])
+    );
+    if (sig !== state.healthSig) {
+      state.healthSig = sig;
+      el.nodePills.innerHTML = shown
+        .map((node) => {
+          const ok = nodeIsHealthy(node);
+          const dot = ok ? "dot-healthy" : "dot-warn";
+          const lag = Number(node.lag_mb);
+          const lagText = node.lag_mb != null && lag > 0 ? " · lag " + lag + " MB" : "";
+          const title =
+            node.name +
+            (node.host && node.host !== node.name ? " (" + node.host + ")" : "") +
+            ": " +
+            (node.role || "—") +
+            " / " +
+            (node.state || "—") +
+            lagText +
+            " · нажмите, чтобы открыть psql к этому узлу";
+          return (
+            '<button type="button" class="node-pill" data-node="' +
+            escapeHtml(node.name) +
+            '" title="' +
+            escapeHtml(title) +
+            '" aria-label="Открыть psql к ' +
+            escapeHtml(node.name) +
+            '"><span class="dot ' +
+            dot +
+            '" aria-hidden="true"></span><span class="node-name">' +
+            escapeHtml(node.name) +
+            '</span><span class="node-role">' +
+            escapeHtml(node.role || "—") +
+            "</span>" +
+            (lagText ? '<span class="node-lag">' + lag + " MB</span>" : "") +
+            "</button>"
+          );
+        })
+        .join("");
+    }
 
     if (el.metaHealth) {
       el.metaHealth.textContent = healthText();
@@ -504,7 +525,6 @@
   // ── terminal sessions ──────────────────────────────────────────────────
   const tabs = [];
   let activeTab = null;
-  let shellSeq = 0;
   let bgExpanded = false;
   let dragTabID = null;
 
@@ -554,12 +574,22 @@
     if (state.activeScenario) {
       return "#" + pad(state.activeScenario.id) + " " + state.activeScenario.title;
     }
-    return "сценарий";
+    return "Сценарий";
   }
 
-  function shellTabLabel(tab) {
-    const suffix = tab.status === "exited" ? " · exit" : tab.status === "error" ? " · ошибка" : "";
-    return "диагностика " + tab.seq + suffix;
+  // tabLabel — подпись вкладки: имя, заданное пользователем, важнее
+  // автоматического. Статус завершения процесса добавляется и к нему,
+  // иначе «exited» было бы видно только у вкладок с дефолтным именем.
+  function tabLabel(tab) {
+    const suffix =
+      tab.kind === "shell" && tab.status === "exited"
+        ? " · exit"
+        : tab.kind === "shell" && tab.status === "error"
+        ? " · ошибка"
+        : "";
+    if (tab.name) return tab.name + suffix;
+    if (tab.kind === "run") return runTabLabel();
+    return "Диагностика " + tab.seq + suffix;
   }
 
   function writeTab(tab, text) {
@@ -584,10 +614,38 @@
     }
   }
 
-  function makeTab(kind, savedSeq) {
-    const seq = kind === "shell" ? (savedSeq > 0 ? savedSeq : ++shellSeq) : 0;
-    if (kind === "shell" && seq > shellSeq) shellSeq = seq;
-    const id = kind === "run" ? "run" : "shell-" + seq;
+  // nextShellSeq — номер новой диагностической вкладки по текущему составу:
+  // наименьший свободный. Поэтому после закрытия средней вкладки нумерация
+  // не растёт как сквозной счётчик и не выдаёт дубликатов.
+  function nextShellSeq() {
+    const used = new Set(tabs.filter((t) => t.kind === "shell").map((t) => t.seq));
+    let seq = 1;
+    while (used.has(seq)) seq += 1;
+    return seq;
+  }
+
+  function newTabID() {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
+  function makeTab(kind, saved) {
+    const prev = saved && typeof saved === "object" ? saved : {};
+    const seq =
+      kind === "shell"
+        ? Number(prev.seq) > 0
+          ? Math.floor(Number(prev.seq))
+          : nextShellSeq()
+        : 0;
+    const id =
+      kind === "run"
+        ? "run"
+        : typeof prev.id === "string" && prev.id
+        ? prev.id
+        : "shell-" + newTabID();
+    const name = typeof prev.name === "string" ? prev.name.slice(0, TAB_NAME_MAX) : "";
     const view = document.createElement("div");
     view.className = "term-view";
     const host = document.createElement("div");
@@ -599,7 +657,10 @@
       id: id,
       kind: kind,
       seq: seq,
-      label: kind === "run" ? "сценарий" : "диагностика " + seq,
+      name: name,
+      node: null,
+      startCommand: "",
+      label: kind === "run" ? "Сценарий" : "Диагностика " + seq,
       view: view,
       host: host,
       term: null,
@@ -628,12 +689,16 @@
 
   // Состояние вкладок переживает перезагрузку страницы: сервер держит PTY
   // termReapAfter, а вкладка переподключается к нему по serverId. Поэтому
-  // reload не плодит новые сессии и не упирается в лимит.
+  // reload не плодит новые сессии и не упирается в лимит. id хранится вместе
+  // с именем: после восстановления вкладки остаются теми же для обработчиков.
   function saveTabs() {
     try {
       const saved = tabs.map((t) => ({
         kind: t.kind,
+        id: t.id,
         seq: t.seq,
+        name: t.name,
+        node: t.node,
         serverId: t.serverId,
         minimized: t.minimized,
         active: t === activeTab,
@@ -651,30 +716,36 @@
     }
     if (!Array.isArray(saved) || !saved.length) return false;
 
-    let activeKind = null;
+    let activeID = null;
     let activeSeq = 0;
     for (const s of saved) {
       if (!s || typeof s !== "object") continue;
       if (tabs.length >= MAX_TABS) break;
       if (s.kind === "run") {
-        createRunTab(false);
+        const run = createRunTab(false);
+        // Вкладка сценария не сворачивается: старое состояние могло сохранить
+        // её в фоне, но такое состояние больше не поддерживаем.
+        if (run) {
+          run.minimized = false;
+          run.name = typeof s.name === "string" ? s.name.slice(0, TAB_NAME_MAX) : "";
+        }
       } else if (s.kind === "shell") {
-        const tab = makeTab("shell", Number(s.seq) || 0);
+        const tab = makeTab("shell", s);
         tab.serverId = typeof s.serverId === "string" ? s.serverId : null;
+        tab.node = typeof s.node === "string" ? s.node : null;
         tab.minimized = !!s.minimized;
         connectShellTab(tab);
       }
       if (s.active) {
-        activeKind = s.kind;
+        activeID = typeof s.id === "string" ? s.id : null;
         activeSeq = s.seq;
       }
     }
     if (!tabs.length) return false;
 
-    let target = null;
-    if (activeKind === "run") {
-      target = runTab();
-    } else {
+    let target = activeID ? findTab(activeID) : null;
+    if (!target) {
+      // Совместимость со снимком без id: ищем по kind/seq.
       target = tabs.find((t) => t.kind === "shell" && t.seq === activeSeq) || null;
     }
     if (!target) target = visibleTabs()[0] || tabs[0];
@@ -846,11 +917,22 @@
   }
 
   function renderTabs() {
+    // Пока правится имя, DOM трогать нельзя: input заменил кнопку вкладки, и
+    // перерисовка по статусу сбросила бы фокус вместе с введённым текстом.
+    // Если фокус уже ушёл из поля мимо blur (например, программный фокус
+    // терминала), сначала фиксируем ввод, иначе панель вкладок застынет.
+    if (renamingTab) {
+      if (renameInput && renameInput.isConnected && document.activeElement === renameInput) {
+        return;
+      }
+      finishRename(true, false);
+      return;
+    }
     const visible = visibleTabs();
     el.termTabs.innerHTML = visible
       .map((tab) => {
         const active = tab === activeTab;
-        const label = tab.kind === "run" ? runTabLabel() : shellTabLabel(tab);
+        const label = tabLabel(tab);
         const running = tab.kind === "run" && state.active;
         const icon =
           tab.kind === "run"
@@ -864,7 +946,10 @@
           '" role="tab" aria-selected="' +
           (active ? "true" : "false") +
           '" title="' +
-          escapeHtml(label + " · перетащите, чтобы изменить порядок") +
+          escapeHtml(
+            label +
+              " · клик по активной вкладке — переименовать · перетаскивание — изменить порядок"
+          ) +
           '">' +
           '<span class="tab-icon">' + icon + "</span>" +
           '<span class="tab-label">' + escapeHtml(label) + "</span>" +
@@ -898,7 +983,7 @@
     }
     el.bgList.innerHTML = bg
       .map((tab) => {
-        const label = tab.kind === "run" ? runTabLabel() : shellTabLabel(tab);
+        const label = tabLabel(tab);
         const kind = tab.kind === "run" ? "run" : "sh";
         return (
           '<button type="button" class="bg-chip" data-bg="' +
@@ -921,12 +1006,15 @@
 
   function updateTrafficButtons() {
     const has = !!activeTab;
-    el.trafficClose.disabled = !has;
-    el.trafficMinimize.disabled = !has;
-    el.trafficClose.title = activeTab && activeTab.kind === "run" && state.active
-      ? "Закрыть вкладку сценария (процесс будет прерван)"
+    const run = has && activeTab.kind === "run";
+    el.trafficClose.disabled = !has || run;
+    el.trafficMinimize.disabled = !has || run;
+    el.trafficClose.title = run
+      ? "Вкладка сценария не закрывается"
       : "Закрыть активную вкладку";
-    el.trafficMinimize.title = "Убрать вкладку в фон";
+    el.trafficMinimize.title = run
+      ? "Вкладку сценария нельзя убрать в фон"
+      : "Убрать вкладку в фон";
     el.trafficFullscreen.title = document.fullscreenElement
       ? "Выйти из полноэкранного режима"
       : "Полноэкранный режим";
@@ -1132,6 +1220,14 @@
         if (tab.term && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "resize", cols: tab.term.cols, rows: tab.term.rows }));
         }
+        if (tab.startCommand) {
+          // Команда узла выполняется один раз: после reload её не повторяем.
+          // Небольшая пауза, чтобы строка не вставала выше приглашения и
+          // приветствия оболочки.
+          const command = tab.startCommand;
+          tab.startCommand = "";
+          setTimeout(() => sendShellInput(tab, command), 200);
+        }
       } else if (msg.type === "output") {
         try {
           writeTabBytes(tab, b64ToBytes(msg.data || ""));
@@ -1279,6 +1375,13 @@
     }
 
     el.sessionOpen.hidden = !active || !!runTab();
+    // Вкладка сценария не закрывается, поэтому остановка прогона живёт
+    // отдельной кнопкой: иначе случайный запуск нельзя было бы прервать.
+    el.sessionCancel.hidden = !busy;
+    el.sessionCancel.disabled = state.cancelling;
+    el.sessionCancel.textContent = state.cancelling
+      ? "Останавливаю…"
+      : "Отменить и восстановить стенд";
 
     el.btnHint.disabled = !active;
     el.btnDone.disabled = !active;
@@ -1414,6 +1517,42 @@
     return tab;
   }
 
+  // nodeTab ищет вкладку, привязанную к узлу стенда. Привязка переживает
+  // переименование и reload, поэтому клик по пилюле не плодит дубликаты.
+  function nodeTab(name) {
+    return tabs.find((t) => t.node === name) || null;
+  }
+
+  // openNodeTab открывает терминал сразу с psql к выбранному узлу.
+  // Команду выполняет walrus внутри вкладки: он сам знает контейнер и порт.
+  function openNodeTab(name) {
+    if (!name) return;
+    const command = "walrus connect " + name + " -- psql -U postgres\n";
+    const existing = nodeTab(name);
+    if (existing) {
+      if (existing.status === "exited" || existing.status === "error") {
+        // Сессия умерла (узел перезапускался, процесс закрыли): открываем
+        // новую в той же вкладке вместо создания ещё одной.
+        existing.serverId = null;
+        existing.startCommand = command;
+        connectShellTab(existing);
+      }
+      restoreTab(existing);
+      return;
+    }
+    if (tabs.length >= MAX_TABS) {
+      toast("Открыто максимум " + MAX_TABS + " вкладок.");
+      return;
+    }
+    const tab = makeTab("shell");
+    tab.node = name;
+    tab.name = name;
+    tab.startCommand = command;
+    connectShellTab(tab);
+    activateTab(tab);
+    toast("Открываю psql к " + name + "…");
+  }
+
   function disposeTerminal(tab) {
     if (tab.term) {
       try {
@@ -1467,48 +1606,44 @@
     return bg.length ? bg[0] : null;
   }
 
+  // cancelActiveRun останавливает прогон и восстанавливает стенд. Раньше это
+  // умела только красная кнопка на вкладке сценария; теперь вкладка
+  // несворачиваемая и неудаляемая, поэтому действие вынесено в панель сессии.
+  function cancelActiveRun() {
+    if (!state.active && !state.runStarting) return;
+    if (state.cancelling) return;
+    state.cancelling = true;
+    state.runStarting = false;
+    updateSessionControls();
+    api("/api/run/cancel", { method: "POST" })
+      .then(() => loadStatus())
+      .catch(() => {
+        state.cancelling = false;
+        updateSessionControls();
+        toast("Не удалось отменить сценарий.");
+      });
+  }
+
   async function closeActiveTab() {
     const tab = activeTab;
     if (!tab) return;
-
-    let busy = false;
     if (tab.kind === "run") {
-      busy = state.active || state.runStarting;
-    } else {
-      busy = await probeShell(tab);
+      toast("Вкладка сценария не закрывается. Остановить прогон — «Отменить» в панели сессии.");
+      return;
     }
 
+    const busy = await probeShell(tab);
     if (busy) {
       const message =
-        tab.kind === "run"
-          ? "Закрытие вкладки прервёт выполняющийся сценарий. Стенд будет восстановлен. Продолжить?"
-          : "В этой вкладке выполняется процесс (psql, docker exec и т. п.). Закрытие прервёт его. Продолжить?";
+        "В этой вкладке выполняется процесс (psql, docker exec и т. п.). Закрытие прервёт его. Продолжить?";
       if (!window.confirm(message)) return;
     }
 
-    const wasRun = tab.kind === "run";
     const next = nextTabAfter(tab);
-
-    if (wasRun && (state.active || state.runStarting)) {
-      state.cancelling = true;
-      state.active = false;
-      state.runStarting = false;
-      state.activeScenario = null;
-      updateSessionControls();
-      api("/api/run/cancel", { method: "POST" })
-        .then(() => loadStatus())
-        .catch(() => {
-          state.cancelling = false;
-          updateSessionControls();
-        });
-    }
-
     destroyTab(tab);
 
     if (next) {
       activateTab(next);
-    } else if (wasRun) {
-      createRunTab(true);
     } else {
       createShellTab(true);
     }
@@ -1518,6 +1653,10 @@
   function minimizeActiveTab() {
     const tab = activeTab;
     if (!tab) return;
+    if (tab.kind === "run") {
+      toast("Вкладку сценария нельзя убрать в фон.");
+      return;
+    }
     tab.minimized = true;
     bgExpanded = true;
     const next = visibleTabs()[0] || null;
@@ -1617,8 +1756,90 @@
     const btn = event.target.closest("[data-tab]");
     if (!btn) return;
     const tab = findTab(btn.dataset.tab);
-    if (tab) activateTab(tab);
+    if (!tab) return;
+    // Повторный клик по активной вкладке переименовывает её, как ярлык в
+    // проводнике Windows/macOS. Первый клик просто активирует вкладку.
+    if (tab === activeTab) {
+      startRenameTab(tab);
+      return;
+    }
+    activateTab(tab);
   });
+
+  function defaultTabName(tab) {
+    return tab.kind === "run" ? runTabLabel() : "Диагностика " + tab.seq;
+  }
+
+  function setTabName(tab, value) {
+    // Пустое имя (или совпавшее с автоматическим) возвращает дефолтную
+    // подпись, чтобы вкладка не осталась безымянной.
+    tab.name = value === defaultTabName(tab) ? "" : value;
+    saveTabs();
+  }
+
+  // renamingTab/renameInput — текущее переименование. Это состояние нужно и
+  // снаружи startRenameTab: renderTabs обязан либо не трогать DOM, пока
+  // поле в фокусе, либо сначала завершить ввод, если фокус ушёл мимо blur.
+  let renamingTab = null;
+  let renameInput = null;
+
+  function finishRename(commit, refocus) {
+    const tab = renamingTab;
+    const input = renameInput;
+    if (!tab || !input) return;
+    renamingTab = null;
+    renameInput = null;
+    if (commit) {
+      const value = input.value.replace(/\s+/g, " ").trim().slice(0, TAB_NAME_MAX);
+      setTabName(tab, value);
+    }
+    renderTabs();
+    if (refocus && activeTab === tab && tab.term) {
+      requestAnimationFrame(() => {
+        try {
+          tab.term.focus();
+        } catch (_) {}
+      });
+    }
+  }
+
+  // startRenameTab заменяет кнопку вкладки на input: <input> внутри <button>
+  // невалиден и в части браузеров не получает фокус.
+  function startRenameTab(tab) {
+    if (!tab || renamingTab) return;
+    const btn = el.termTabs.querySelector('[data-tab="' + tab.id + '"]');
+    if (!btn) return;
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "term-tab tab-rename";
+    input.maxLength = TAB_NAME_MAX;
+    input.value = tab.name || defaultTabName(tab);
+    input.setAttribute("aria-label", "Имя вкладки");
+    input.style.width = Math.max(96, Math.min(btn.offsetWidth, 220)) + "px";
+
+    renamingTab = tab;
+    renameInput = input;
+    btn.replaceWith(input);
+
+    input.addEventListener("keydown", (event) => {
+      // Глобальные хоткеи («/», Escape) не должны перехватывать набор имени.
+      event.stopPropagation();
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finishRename(true, true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finishRename(false, true);
+      }
+    });
+    input.addEventListener("blur", () => finishRename(true, false));
+    input.addEventListener("click", (event) => event.stopPropagation());
+    input.addEventListener("mousedown", (event) => event.stopPropagation());
+    input.addEventListener("dragstart", (event) => event.preventDefault());
+    input.focus();
+    input.select();
+  }
 
   // Перетаскивание вкладок: порядок в массиве tabs меняется только на drop.
   // Перерисовка во время drag уничтожила бы перетаскиваемый узел, поэтому до
@@ -1689,11 +1910,19 @@
   el.termNew.addEventListener("click", () => createShellTab(true));
   el.termEmptyNew.addEventListener("click", () => createShellTab(true));
 
+  // Пилюли узлов в шапке: клик открывает терминал с psql к этому узлу.
+  el.nodePills.addEventListener("click", (event) => {
+    const pill = event.target.closest("[data-node]");
+    if (!pill) return;
+    openNodeTab(pill.dataset.node);
+  });
+
   el.trafficClose.addEventListener("click", () => {
     closeActiveTab().catch(() => {});
   });
   el.trafficMinimize.addEventListener("click", minimizeActiveTab);
   el.trafficFullscreen.addEventListener("click", toggleFullscreen);
+  el.sessionCancel.addEventListener("click", cancelActiveRun);
 
   el.termBody.addEventListener("click", () => {
     if (activeTab && activeTab.term) {
@@ -1719,6 +1948,14 @@
     if (event.key === "Escape" && document.activeElement === el.search) {
       el.search.blur();
     }
+  });
+
+  // Страховка: фокус может уйти из поля переименования без blur (например,
+  // при программном focus() терминала). Тогда ввод фиксируется здесь, иначе
+  // панель вкладок осталась бы без активной кнопки.
+  document.addEventListener("focusin", (event) => {
+    if (!renamingTab || event.target === renameInput) return;
+    finishRename(true, false);
   });
 
   let resizeFrame = 0;

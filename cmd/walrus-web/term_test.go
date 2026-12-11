@@ -171,3 +171,46 @@ func TestNewTermIDIsRandomHex(t *testing.T) {
 		seen[id] = struct{}{}
 	}
 }
+
+// После закрытия вкладки PTY живёт termReapAfter; если бы такие сессии
+// считались занятыми, новая вкладка получала бы «открыто максимум N» при
+// почти пустом интерфейсе. Брошенные сессии должны вытесняться.
+func TestTermManagerEvictsAbandonedSessions(t *testing.T) {
+	m := newTermManager(config{Shell: "/bin/sh", ScenariosDir: t.TempDir()})
+	for i := 0; i < termMaxSessions; i++ {
+		s, err := m.Create()
+		if err != nil {
+			t.Fatalf("Create #%d: %v", i+1, err)
+		}
+		t.Cleanup(s.Close)
+	}
+	if got := m.Count(); got != termMaxSessions {
+		t.Fatalf("Count = %d, ожидалось %d", got, termMaxSessions)
+	}
+
+	s, err := m.Create()
+	if err != nil {
+		t.Fatalf("новая вкладка должна вытеснить брошенную сессию: %v", err)
+	}
+	s.Close()
+	if got := m.Count(); got > termMaxSessions {
+		t.Fatalf("после вытеснения Count = %d", got)
+	}
+}
+
+// Занятые (подключённые) сессии вытеснять нельзя: иначе открытие вкладки
+// убивало бы чужую работающую оболочку.
+func TestTermManagerKeepsLimitForAttachedSessions(t *testing.T) {
+	m := newTermManager(config{Shell: "/bin/sh", ScenariosDir: t.TempDir()})
+	for i := 0; i < termMaxSessions; i++ {
+		s, err := m.Create()
+		if err != nil {
+			t.Fatalf("Create #%d: %v", i+1, err)
+		}
+		t.Cleanup(s.Close)
+		s.attach(testClient())
+	}
+	if _, err := m.Create(); err == nil {
+		t.Fatal("при всех занятых сессиях новая открываться не должна")
+	}
+}
