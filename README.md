@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/walrus-mono-negative.svg">
-    <img src="assets/logo/walrus-mono-positive.svg" alt="Walrus" width="190">
-  </picture>
+  <img src="assets/logo/walrus-logo-dark.svg" alt="Walrus" width="420">
 </p>
 
 # Walrus
