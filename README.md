@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/walrus-mono-negative.svg">
+    <img src="assets/logo/walrus-mono-positive.svg" alt="Walrus" width="190">
+  </picture>
+</p>
+
 # Walrus
 
 [![CI](https://github.com/luthorwa/walrus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/luthorwa/walrus/actions/workflows/ci.yml)
