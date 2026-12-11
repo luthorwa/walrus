@@ -63,6 +63,7 @@ func Execute() error {
 	root.AddCommand(
 		newListCommand(opts),
 		newRunCommand(opts),
+		newConnectCommand(opts),
 		newResetCommand(opts),
 		newLintCommand(opts),
 	)

@@ -165,7 +165,7 @@
               <span>Фоновые вкладки</span>
               <span class="bg-count" id="bg-count">0</span>
             </span>
-            <span class="bg-limit">макс. 15</span>
+            <span class="bg-limit" id="bg-limit">макс. 10</span>
           </button>
           <div class="bg-list" id="bg-list" hidden></div>
         </div>
@@ -178,6 +178,49 @@
           </div>
           <div class="term-hotkeys" aria-hidden="true">Enter — отправить · красная кнопка — прервать · Ctrl+L — очистить</div>
         </div>
+      </section>
+
+      <section class="console-docs" aria-label="Архитектура стенда и команды walrus">
+        <div class="docs-block">
+          <h3 class="docs-title">Архитектура стенда</h3>
+          <ul class="docs-list">
+            <li><code>dcs1–dcs3</code> — etcd-кластер Patroni (DCS)</li>
+            <li><code>pg1–pg3</code> — PostgreSQL 16 + Patroni, порты 5432–5434</li>
+            <li><code>haproxy</code> — 5000 primary, 5001 replicas</li>
+            <li><code>pgbouncer</code> — пул соединений на 6432</li>
+            <li><code>walrus-web</code> — эта консоль, 127.0.0.1:8080, состояние в <code>~/.walrus/state.db</code></li>
+            <li><code>walrus connect</code> — pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web</li>
+          </ul>
+        </div>
+        <div class="docs-block">
+          <h3 class="docs-title">Команды walrus</h3>
+          <dl class="docs-cmd-list">
+            <div class="docs-cmd">
+              <dt><code>walrus list</code></dt>
+              <dd>сценарии и личные рекорды</dd>
+            </div>
+            <div class="docs-cmd">
+              <dt><code>walrus run &lt;id|title|random&gt;</code></dt>
+              <dd>запустить сценарий на стенде</dd>
+            </div>
+            <div class="docs-cmd">
+              <dt><code>walrus connect &lt;узел&gt;</code></dt>
+              <dd>shell в контейнере стенда</dd>
+            </div>
+            <div class="docs-cmd">
+              <dt><code>walrus lint [id|title]</code></dt>
+              <dd>предупреждения по YAML</dd>
+            </div>
+            <div class="docs-cmd">
+              <dt><code>walrus reset</code></dt>
+              <dd>пересоздать стенд</dd>
+            </div>
+          </dl>
+        </div>
+        <p class="docs-note">
+          Вкладка работает под пользователем <code>walrus</code> в <code>/</code>;
+          <code>psql</code> уже настроен (postgres / postgres).
+        </p>
       </section>
     </main>
 

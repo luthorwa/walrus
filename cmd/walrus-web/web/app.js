@@ -20,8 +20,10 @@
   };
 
   const CATEGORY_ORDER = ["ops-incident", "sql-correctness", "connection-pooling"];
-  const MAX_BACKGROUND = 15;
-  const MAX_TABS = 24;
+  // Лимит вкладок общий: вкладка сценария плюс диагностические. Фон не может
+  // быть больше, чем вкладок всего, поэтому отдельного числа не заводим.
+  const MAX_TABS = 10;
+  const MAX_BACKGROUND = MAX_TABS;
 
   const state = {
     scenarios: [],
@@ -97,6 +99,7 @@
     bgBar: document.getElementById("bg-bar"),
     bgToggle: document.getElementById("bg-toggle"),
     bgCount: document.getElementById("bg-count"),
+    bgLimit: document.getElementById("bg-limit"),
     bgList: document.getElementById("bg-list"),
 
     btnHint: document.getElementById("term-btn-hint"),
@@ -503,6 +506,7 @@
   let activeTab = null;
   let shellSeq = 0;
   let bgExpanded = false;
+  let dragTabID = null;
 
   function wsURL(path) {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -526,6 +530,20 @@
 
   function backgroundTabs() {
     return tabs.filter((t) => t.minimized);
+  }
+
+  // moveTab переставляет вкладку в общем массиве tabs: именно он задаёт
+  // порядок кнопок в шапке. Фоновые вкладки сохраняют относительные позиции.
+  function moveTab(draggedID, targetID, after) {
+    const from = tabs.findIndex((t) => t.id === draggedID);
+    if (from < 0) return;
+    const [moved] = tabs.splice(from, 1);
+    const to = tabs.findIndex((t) => t.id === targetID);
+    if (to < 0) {
+      tabs.push(moved);
+      return;
+    }
+    tabs.splice(after ? to + 1 : to, 0, moved);
   }
 
   function runTab() {
@@ -783,12 +801,12 @@
         return (
           '<button type="button" class="term-tab' +
           (active ? " active" : "") +
-          '" data-tab="' +
+          '" draggable="true" data-tab="' +
           escapeHtml(tab.id) +
           '" role="tab" aria-selected="' +
           (active ? "true" : "false") +
           '" title="' +
-          escapeHtml(label) +
+          escapeHtml(label + " · перетащите, чтобы изменить порядок") +
           '">' +
           '<span class="tab-icon">' + icon + "</span>" +
           '<span class="tab-label">' + escapeHtml(label) + "</span>" +
@@ -802,6 +820,7 @@
 
   function renderBackground() {
     const bg = backgroundTabs();
+    el.bgLimit.textContent = "макс. " + MAX_BACKGROUND;
     el.bgCount.textContent = String(bg.length);
     if (!bg.length) {
       bgExpanded = false;
@@ -850,7 +869,7 @@
       : "Закрыть активную вкладку";
     el.trafficMinimize.title =
       backgroundTabs().length >= MAX_BACKGROUND
-        ? "Достигнут лимит фоновых вкладок (15)"
+        ? "Достигнут лимит фоновых вкладок (" + MAX_BACKGROUND + ")"
         : "Убрать вкладку в фон";
     el.trafficFullscreen.title = document.fullscreenElement
       ? "Выйти из полноэкранного режима"
@@ -1538,6 +1557,61 @@
     if (!btn) return;
     const tab = findTab(btn.dataset.tab);
     if (tab) activateTab(tab);
+  });
+
+  // Перетаскивание вкладок: порядок в массиве tabs меняется только на drop.
+  // Перерисовка во время drag уничтожила бы перетаскиваемый узел, поэтому до
+  // drop показываем только линию вставки.
+  function clearDropMarks() {
+    el.termTabs.querySelectorAll(".drop-before, .drop-after").forEach((node) => {
+      node.classList.remove("drop-before", "drop-after");
+    });
+  }
+
+  function dropAfter(event, btn) {
+    const rect = btn.getBoundingClientRect();
+    return event.clientX > rect.left + rect.width / 2;
+  }
+
+  el.termTabs.addEventListener("dragstart", (event) => {
+    const btn = event.target.closest("[data-tab]");
+    if (!btn) return;
+    dragTabID = btn.dataset.tab;
+    btn.classList.add("dragging");
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", dragTabID);
+    }
+  });
+
+  el.termTabs.addEventListener("dragover", (event) => {
+    if (!dragTabID) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    const btn = event.target.closest("[data-tab]");
+    clearDropMarks();
+    if (!btn || btn.dataset.tab === dragTabID) return;
+    btn.classList.add(dropAfter(event, btn) ? "drop-after" : "drop-before");
+  });
+
+  el.termTabs.addEventListener("drop", (event) => {
+    if (!dragTabID) return;
+    event.preventDefault();
+    const btn = event.target.closest("[data-tab]");
+    if (btn && btn.dataset.tab !== dragTabID) {
+      moveTab(dragTabID, btn.dataset.tab, dropAfter(event, btn));
+    }
+    dragTabID = null;
+    clearDropMarks();
+    renderTabs();
+  });
+
+  el.termTabs.addEventListener("dragend", () => {
+    dragTabID = null;
+    clearDropMarks();
+    el.termTabs.querySelectorAll(".dragging").forEach((node) => {
+      node.classList.remove("dragging");
+    });
   });
 
   el.bgToggle.addEventListener("click", () => {

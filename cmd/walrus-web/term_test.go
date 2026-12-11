@@ -77,6 +77,11 @@ func TestTermManagerLifecycle(t *testing.T) {
 	s.Write("echo __term_ok__\n")
 	waitTermOutput(t, c, "__term_ok__")
 
+	// Диагностическая вкладка стартует в корне: это часть контракта UI,
+	// а не случайность рабочей директории процесса.
+	s.Write("echo \"cwd=$(pwd)\"\n")
+	waitTermOutput(t, c, "cwd=/")
+
 	if m.Count() != 1 {
 		t.Fatalf("Count = %d, ожидалась одна сессия", m.Count())
 	}

@@ -24,17 +24,23 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
-        -o /out/walrus-web ./cmd/walrus-web
+        -o /out/walrus-web ./cmd/walrus-web \
+    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
+        -o /out/walrus ./cmd/walrus
 
 FROM alpine:3.21
 # Диагностическая вкладка — настоящая оболочка внутри контейнера. Поэтому в
 # runtime-слое нужны psql, docker CLI, pgrep и обычные утилиты; без них
 # «реальный shell» остался бы пустой оболочкой без доступа к стенду.
+# Пользователь walrus нужен, чтобы вкладка работала не от root, а CLI walrus —
+# чтобы в ней работала команда `walrus connect pg1`.
 RUN apk add --no-cache ca-certificates tzdata \
-        bash postgresql-client docker-cli procps less jq curl
+        bash postgresql-client docker-cli procps less jq curl \
+    && adduser -D -h /home/walrus -s /bin/bash walrus
 WORKDIR /app
 
 COPY --from=build /out/walrus-web /app/walrus-web
+COPY --from=build /out/walrus /usr/local/bin/walrus
 COPY cmd/walrus-web/web /app/web
 COPY --from=xterm /out/xterm /app/web/vendor/xterm
 COPY --from=xterm /out/addon-fit /app/web/vendor/addon-fit

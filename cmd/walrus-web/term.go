@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,11 +31,19 @@ import (
 // После обрыва соединения сессия живёт ещё termReapAfter, чтобы пережить
 // перезагрузку страницы; затем процесс убивается вместе с группой.
 const (
-	termMaxSessions = 24
+	termMaxSessions = 10
 	termMaxHistory  = 256 * 1024
 	termReapAfter   = 2 * time.Minute
-	termBannerDelay = 80 * time.Millisecond
 )
+
+// termWorkDir - стартовый каталог диагностической оболочки. Корень выбран
+// сознательно: вкладка изображает машину стенда, а не каталог со сценариями.
+// Сценарии всё равно доступны по WALRUS_SCENARIOS_DIR и по абсолютному пути.
+const termWorkDir = "/"
+
+// termUser - пользователь, под которым работает диагностическая оболочка в
+// контейнере. Локально (macOS, не root) пользователь не подменяется.
+const termUser = "walrus"
 
 type termManager struct {
 	cfg config
@@ -89,21 +98,40 @@ func (m *termManager) Create() (*termSession, error) {
 	}
 	m.mu.Unlock()
 
+	cred, home := m.identity()
 	cmd := exec.Command(shell, "-i")
-	cmd.Dir = m.workDir()
-	cmd.Env = m.env(shell)
+	cmd.Dir = termWorkDir
+	cmd.Env = m.env(shell, home)
 
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: 100, Rows: 28})
+	size := &pty.Winsize{Cols: 100, Rows: 28}
+	var ptmx *os.File
+	var err error
+	if cred != nil {
+		// Credential меняет реальный uid/gid до exec: PS1 с \u покажет walrus,
+		// а группы дают доступ к docker.sock, не делая пользователя root.
+		// Setsid/Setctty StartWithAttrs сам не выставляет (в отличие от
+		// StartWithSize), без них не будет управляющего терминала и job control.
+		ptmx, err = pty.StartWithAttrs(cmd, size, &syscall.SysProcAttr{
+			Credential: cred,
+			Setsid:     true,
+			Setctty:    true,
+		})
+	} else {
+		ptmx, err = pty.StartWithSize(cmd, size)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("pty %s: %w", shell, err)
 	}
 
+	// Баннер кладём в историю до запуска readLoop: тогда он окажется над
+	// prompt, а не вставится поверх него через таймер.
 	s := &termSession{
 		id:      newTermID(),
 		mgr:     m,
 		cmd:     cmd,
 		ptmx:    ptmx,
 		clients: make(map[*wsClient]struct{}),
+		history: m.banner(),
 	}
 
 	m.mu.Lock()
@@ -112,15 +140,17 @@ func (m *termManager) Create() (*termSession, error) {
 
 	go s.readLoop()
 	go s.waitLoop()
-
-	host := m.dbHost()
-	time.AfterFunc(termBannerDelay, func() {
-		s.broadcast([]byte(fmt.Sprintf(
-			"\r\n\x1b[38;5;110mWalrus diagnostics\x1b[0m \x1b[38;5;245m· psql %s:5432 · docker exec -it walrus-pg1 …\x1b[0m\r\n",
-			host,
-		)))
-	})
 	return s, nil
+}
+
+// banner печатается один раз в начале сессии и остаётся в истории при
+// переподключении вкладки.
+func (m *termManager) banner() []byte {
+	return []byte(fmt.Sprintf(
+		"\r\n\x1b[38;5;110mWalrus diagnostics\x1b[0m \x1b[38;5;245m· psql %s:5432\x1b[0m\r\n"+
+			"\x1b[38;5;245m· walrus connect pg1 · walrus list\x1b[0m\r\n",
+		m.dbHost(),
+	))
 }
 
 func (m *termManager) Get(id string) (*termSession, bool) {
@@ -167,7 +197,9 @@ func (m *termManager) shellPath() string {
 	return "/bin/sh"
 }
 
-func (m *termManager) workDir() string {
+// scenariosDir - абсолютный путь к сценариям для WALRUS_SCENARIOS_DIR. Он
+// нужен CLI внутри вкладки, но не определяет стартовый каталог оболочки.
+func (m *termManager) scenariosDir() string {
 	if dir := strings.TrimSpace(m.cfg.ScenariosDir); dir != "" {
 		if abs, err := filepath.Abs(dir); err == nil {
 			if st, err := os.Stat(abs); err == nil && st.IsDir() {
@@ -175,10 +207,43 @@ func (m *termManager) workDir() string {
 			}
 		}
 	}
-	if wd, err := os.Getwd(); err == nil {
-		return wd
+	return ""
+}
+
+// identity возвращает учётные данные пользователя walrus, если walrus-web
+// запущен как root (то есть в контейнере) и такой пользователь есть в образе.
+// В группы добавляется gid docker.sock: иначе docker CLI внутри вкладки
+// получит permission denied на сокете.
+func (m *termManager) identity() (*syscall.Credential, string) {
+	if os.Geteuid() != 0 {
+		return nil, ""
 	}
-	return "/"
+	u, err := user.Lookup(termUser)
+	if err != nil {
+		return nil, ""
+	}
+	uid, errUID := strconv.ParseUint(u.Uid, 10, 32)
+	gid, errGID := strconv.ParseUint(u.Gid, 10, 32)
+	if errUID != nil || errGID != nil {
+		return nil, ""
+	}
+	groups := []uint32{uint32(gid)}
+	if socketGID, ok := dockerSocketGID(); ok && socketGID != groups[0] {
+		groups = append(groups, socketGID)
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, u.HomeDir
+}
+
+func dockerSocketGID() (uint32, bool) {
+	info, err := os.Stat("/var/run/docker.sock")
+	if err != nil {
+		return 0, false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return stat.Gid, true
 }
 
 func (m *termManager) dbHost() string {
@@ -188,25 +253,35 @@ func (m *termManager) dbHost() string {
 	return "localhost"
 }
 
-func (m *termManager) env(shell string) []string {
+func (m *termManager) env(shell, home string) []string {
 	host := m.dbHost()
-	scenarios := m.workDir()
 	values := map[string]string{
-		"TERM":                 "xterm-256color",
-		"COLORTERM":            "truecolor",
-		"SHELL":                shell,
-		"PS1":                  "\\[\\e[38;5;110m\\]walrus\\[\\e[0m\\]:\\[\\e[38;5;245m\\]\\w\\[\\e[0m\\]\\$ ",
-		"HISTFILE":             "/tmp/.walrus-web-history",
-		"HISTSIZE":             "2000",
-		"HISTCONTROL":          "ignoredups",
-		"PGHOST":               host,
-		"PGPORT":               "5432",
-		"PGUSER":               "postgres",
-		"PGPASSWORD":           "postgres",
-		"PGDATABASE":           "postgres",
-		"PGCONNECT_TIMEOUT":    "3",
-		"WALRUS_DB_HOST":       host,
-		"WALRUS_SCENARIOS_DIR": scenarios,
+		"TERM":              "xterm-256color",
+		"COLORTERM":         "truecolor",
+		"SHELL":             shell,
+		"PS1":               "\\[\\e[38;5;110m\\]\\u\\[\\e[0m\\]:\\[\\e[38;5;245m\\]\\w\\[\\e[0m\\]\\$ ",
+		"HISTFILE":          "/tmp/.walrus-web-history",
+		"HISTSIZE":          "2000",
+		"HISTCONTROL":       "ignoredups",
+		"PWD":               termWorkDir,
+		"PGHOST":            host,
+		"PGPORT":            "5432",
+		"PGUSER":            "postgres",
+		"PGPASSWORD":        "postgres",
+		"PGDATABASE":        "postgres",
+		"PGCONNECT_TIMEOUT": "3",
+		"WALRUS_DB_HOST":    host,
+	}
+	if dir := m.scenariosDir(); dir != "" {
+		values["WALRUS_SCENARIOS_DIR"] = dir
+	}
+	if home != "" {
+		// Оболочка под walrus: её HOME, история и PS1 с \u не должны
+		// указывать на /root, иначе bash пытается писать в чужой каталог.
+		values["HOME"] = home
+		values["USER"] = termUser
+		values["LOGNAME"] = termUser
+		values["HISTFILE"] = filepath.Join(home, ".walrus_web_history")
 	}
 	return mergeEnv(os.Environ(), values)
 }

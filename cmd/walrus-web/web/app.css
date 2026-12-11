@@ -680,7 +680,7 @@ button:disabled {
 /* ── TERMINAL ── */
 .terminal-panel {
   flex: 1;
-  min-height: 380px;
+  min-height: 340px;
   display: flex;
   flex-direction: column;
   background: var(--surface-1);
@@ -775,6 +775,8 @@ button:disabled {
   font-family: var(--font-mono);
   font-size: 10.5px;
   white-space: nowrap;
+  cursor: grab;
+  user-select: none;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
@@ -800,6 +802,21 @@ button:disabled {
 
 .term-tab.active .tab-icon {
   color: var(--accent);
+}
+
+/* Перетаскивание вкладок: линия показывает точку вставки, сам элемент
+   приглушается, чтобы было видно, что именно двигают. */
+.term-tab.dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+
+.term-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.term-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--accent);
 }
 
 .tab-icon svg {
@@ -1396,6 +1413,92 @@ button:disabled {
   transform: translateX(-50%) translateY(0);
 }
 
+/* ── CONSOLE DOCS ── */
+.console-docs {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 10px 24px;
+  padding: 12px 15px;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.docs-block {
+  min-width: 0;
+}
+
+.docs-title {
+  margin: 0 0 7px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.docs-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.docs-cmd-list {
+  margin: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.docs-cmd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: baseline;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.docs-cmd dt {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.docs-cmd dd {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.docs-cmd dd::before {
+  content: "— ";
+  color: var(--text-dim);
+}
+
+.console-docs code {
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.docs-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
 /* ── RESPONSIVE ── */
 @media (max-width: 1400px) {
   .app-shell {
@@ -1474,6 +1577,10 @@ button:disabled {
   }
   .scenario-title {
     font-size: 26px;
+  }
+  .console-docs {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 }
 
