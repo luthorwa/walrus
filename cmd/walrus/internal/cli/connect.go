@@ -102,7 +102,8 @@ func connectArgs(container string, tty bool, command []string) []string {
 func runConnect(ctx context.Context, container string, command []string, in io.Reader, out, errOut io.Writer) error {
 	dockerPath, err := exec.LookPath("docker")
 	if err != nil {
-		return fmt.Errorf("docker не найден в PATH: установите Docker CLI или запустите команду на хосте стенда")
+		return fmt.Errorf("docker не найден в PATH: установите Docker CLI; " +
+			"на macOS добавьте /Applications/Docker.app/Contents/Resources/bin в PATH")
 	}
 	if err := checkStandContainer(ctx, dockerPath, container); err != nil {
 		return err

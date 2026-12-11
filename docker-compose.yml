@@ -90,8 +90,9 @@ services:
       WALRUS_DCS_NAME: dcs1
       WALRUS_DCS_BIN: /usr/bin/etcd
     ports:
-      - "2379:2379"
-      - "2380:2380"
+      # etcd без аутентификации: наружу не публикуем, только localhost.
+      - "127.0.0.1:2379:2379"
+      - "127.0.0.1:2380:2380"
     volumes:
       - etcd1-data:/var/lib/dcs
 
@@ -104,8 +105,8 @@ services:
       WALRUS_DCS_NAME: dcs2
       WALRUS_DCS_BIN: /usr/bin/etcd
     ports:
-      - "12379:2379"
-      - "12380:2380"
+      - "127.0.0.1:12379:2379"
+      - "127.0.0.1:12380:2380"
     volumes:
       - etcd2-data:/var/lib/dcs
 
@@ -118,8 +119,8 @@ services:
       WALRUS_DCS_NAME: dcs3
       WALRUS_DCS_BIN: /usr/bin/etcd
     ports:
-      - "22379:2379"
-      - "22380:2380"
+      - "127.0.0.1:22379:2379"
+      - "127.0.0.1:22380:2380"
     volumes:
       - etcd3-data:/var/lib/dcs
 
@@ -143,8 +144,11 @@ services:
       WALRUS_REST_CONNECT_ADDRESS: pg1:8008
       WALRUS_DCS_WAIT_HOSTS: dcs1 dcs2 dcs3
     ports:
+      # SQL-порты остаются на всех интерфейсах: контейнер walrus-web ходит
+      # к ним через host.docker.internal, а на Linux это внешний адрес хоста.
       - "5432:5432"
-      - "8008:8008"
+      # REST API Patroni управляет кластером (failover, pause): только localhost.
+      - "127.0.0.1:8008:8008"
     volumes:
       - pg1-data:/var/lib/postgresql/16/data
 
@@ -161,7 +165,7 @@ services:
       WALRUS_DCS_WAIT_HOSTS: dcs1 dcs2 dcs3
     ports:
       - "5433:5432"
-      - "8009:8008"
+      - "127.0.0.1:8009:8008"
     volumes:
       - pg2-data:/var/lib/postgresql/16/data
 
@@ -178,7 +182,7 @@ services:
       WALRUS_DCS_WAIT_HOSTS: dcs1 dcs2 dcs3
     ports:
       - "5434:5432"
-      - "8010:8008"
+      - "127.0.0.1:8010:8008"
     volumes:
       - pg3-data:/var/lib/postgresql/16/data
 
@@ -206,7 +210,8 @@ services:
     ports:
       - "5000:5000"
       - "5001:5001"
-      - "7000:7000"
+      # Статистика HAProxy без аутентификации: только localhost.
+      - "127.0.0.1:7000:7000"
     healthcheck:
       test: ["CMD", "/opt/walrus/docker/healthcheck.sh"]
       interval: 10s
@@ -239,6 +244,7 @@ services:
       haproxy:
         condition: service_started
     ports:
+      # Пул нужен контейнеру walrus-web по host.docker.internal, как и SQL-порты.
       - "6432:6432"
     healthcheck:
       test: ["CMD", "/opt/walrus/docker/healthcheck.sh"]

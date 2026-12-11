@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -198,6 +199,10 @@ func (s *server) handleRunStatus(w http.ResponseWriter, r *http.Request) {
 // закрывается первым: Prompter получает EOF и подтверждает восстановление
 // стенда по умолчанию, не дожидаясь ответа из уже закрытой вкладки.
 func (s *server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginRequest(r) {
+		writeError(w, http.StatusForbidden, errors.New("межсайтовый запрос отклонён"))
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"cancelled": s.runs.Cancel()})
 }
 
@@ -240,10 +245,38 @@ func matchesQuery(sc *scenario.Scenario, q string) bool {
 
 // --- WebSocket ------------------------------------------------------------
 
+// sameOrigin разрешает WebSocket только со страницы этой же консоли.
+// Без проверки любая открытая в браузере страница могла бы подключиться к
+// ws://127.0.0.1:8080/api/term/ws и получить root-эквивалентную оболочку.
+// Пустой Origin — не браузер (CLI, тесты): аутентификации у консоли нет,
+// и локальные клиенты всё равно имеют доступ.
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+// sameOriginRequest дополнительно отсекает межсайтовые POST (CSRF):
+// Sec-Fetch-Site браузеры выставляют сами, подделать его со страницы нельзя.
+func sameOriginRequest(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+	default:
+		return false
+	}
+	return sameOrigin(r)
+}
+
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	CheckOrigin:     func(*http.Request) bool { return true },
+	CheckOrigin:     sameOrigin,
 }
 
 func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {

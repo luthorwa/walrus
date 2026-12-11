@@ -20,10 +20,10 @@
   };
 
   const CATEGORY_ORDER = ["ops-incident", "sql-correctness", "connection-pooling"];
-  // Лимит вкладок общий: вкладка сценария плюс диагностические. Фон не может
-  // быть больше, чем вкладок всего, поэтому отдельного числа не заводим.
+  // Лимит вкладок общий: вкладка сценария плюс диагностические. Фон — это
+  // состояние тех же вкладок, поэтому отдельного лимита у него нет.
   const MAX_TABS = 10;
-  const MAX_BACKGROUND = MAX_TABS;
+  const TABS_KEY = "walrus.term.tabs";
 
   const state = {
     scenarios: [],
@@ -584,8 +584,9 @@
     }
   }
 
-  function makeTab(kind) {
-    const seq = kind === "shell" ? ++shellSeq : 0;
+  function makeTab(kind, savedSeq) {
+    const seq = kind === "shell" ? (savedSeq > 0 ? savedSeq : ++shellSeq) : 0;
+    if (kind === "shell" && seq > shellSeq) shellSeq = seq;
     const id = kind === "run" ? "run" : "shell-" + seq;
     const view = document.createElement("div");
     view.className = "term-view";
@@ -623,6 +624,63 @@
     initTerminal(tab);
     tabs.push(tab);
     return tab;
+  }
+
+  // Состояние вкладок переживает перезагрузку страницы: сервер держит PTY
+  // termReapAfter, а вкладка переподключается к нему по serverId. Поэтому
+  // reload не плодит новые сессии и не упирается в лимит.
+  function saveTabs() {
+    try {
+      const saved = tabs.map((t) => ({
+        kind: t.kind,
+        seq: t.seq,
+        serverId: t.serverId,
+        minimized: t.minimized,
+        active: t === activeTab,
+      }));
+      sessionStorage.setItem(TABS_KEY, JSON.stringify(saved));
+    } catch (_) {}
+  }
+
+  function restoreTabs() {
+    let saved = null;
+    try {
+      saved = JSON.parse(sessionStorage.getItem(TABS_KEY) || "[]");
+    } catch (_) {
+      return false;
+    }
+    if (!Array.isArray(saved) || !saved.length) return false;
+
+    let activeKind = null;
+    let activeSeq = 0;
+    for (const s of saved) {
+      if (!s || typeof s !== "object") continue;
+      if (tabs.length >= MAX_TABS) break;
+      if (s.kind === "run") {
+        createRunTab(false);
+      } else if (s.kind === "shell") {
+        const tab = makeTab("shell", Number(s.seq) || 0);
+        tab.serverId = typeof s.serverId === "string" ? s.serverId : null;
+        tab.minimized = !!s.minimized;
+        connectShellTab(tab);
+      }
+      if (s.active) {
+        activeKind = s.kind;
+        activeSeq = s.seq;
+      }
+    }
+    if (!tabs.length) return false;
+
+    let target = null;
+    if (activeKind === "run") {
+      target = runTab();
+    } else {
+      target = tabs.find((t) => t.kind === "shell" && t.seq === activeSeq) || null;
+    }
+    if (!target) target = visibleTabs()[0] || tabs[0];
+    if (target) activateTab(target);
+    renderBackground();
+    return true;
   }
 
   function initTerminal(tab) {
@@ -816,11 +874,12 @@
       })
       .join("");
     updateTrafficButtons();
+    saveTabs();
   }
 
   function renderBackground() {
     const bg = backgroundTabs();
-    el.bgLimit.textContent = "макс. " + MAX_BACKGROUND;
+    el.bgLimit.textContent = tabs.length + " / " + MAX_TABS;
     el.bgCount.textContent = String(bg.length);
     if (!bg.length) {
       bgExpanded = false;
@@ -863,14 +922,11 @@
   function updateTrafficButtons() {
     const has = !!activeTab;
     el.trafficClose.disabled = !has;
-    el.trafficMinimize.disabled = !has || backgroundTabs().length >= MAX_BACKGROUND;
+    el.trafficMinimize.disabled = !has;
     el.trafficClose.title = activeTab && activeTab.kind === "run" && state.active
       ? "Закрыть вкладку сценария (процесс будет прерван)"
       : "Закрыть активную вкладку";
-    el.trafficMinimize.title =
-      backgroundTabs().length >= MAX_BACKGROUND
-        ? "Достигнут лимит фоновых вкладок (" + MAX_BACKGROUND + ")"
-        : "Убрать вкладку в фон";
+    el.trafficMinimize.title = "Убрать вкладку в фон";
     el.trafficFullscreen.title = document.fullscreenElement
       ? "Выйти из полноэкранного режима"
       : "Полноэкранный режим";
@@ -1032,6 +1088,7 @@
     tab.ws = ws;
 
     ws.onopen = () => {
+      if (tab.ws !== ws) return;
       tab.status = "online";
       if (hadSession && tab.term) {
         try {
@@ -1056,6 +1113,7 @@
       }
     };
     ws.onmessage = (event) => {
+      if (tab.ws !== ws) return;
       let msg = null;
       try {
         msg = JSON.parse(event.data);
@@ -1101,6 +1159,10 @@
           try {
             ws.close();
           } catch (_) {}
+          // onclose вышел бы из переподключения: ready ещё false. Поэтому
+          // новую сессию открываем сразу, а события старого сокета
+          // игнорируются проверкой tab.ws !== ws.
+          connectShellTab(tab);
           return;
         }
         tab.status = "error";
@@ -1110,6 +1172,7 @@
       }
     };
     ws.onclose = () => {
+      if (tab.ws !== ws) return;
       if (tab.probe) {
         const resolve = tab.probe;
         tab.probe = null;
@@ -1128,6 +1191,7 @@
       }
     };
     ws.onerror = () => {
+      if (tab.ws !== ws) return;
       try {
         ws.close();
       } catch (_) {}
@@ -1454,10 +1518,6 @@
   function minimizeActiveTab() {
     const tab = activeTab;
     if (!tab) return;
-    if (backgroundTabs().length >= MAX_BACKGROUND) {
-      toast("В фоне уже " + MAX_BACKGROUND + " вкладок — это максимум.");
-      return;
-    }
     tab.minimized = true;
     bgExpanded = true;
     const next = visibleTabs()[0] || null;
@@ -1468,6 +1528,7 @@
     }
     renderBackground();
     updateTrafficButtons();
+    saveTabs();
   }
 
   function restoreTab(tab) {
@@ -1674,25 +1735,14 @@
     }
   });
 
-  // Диагностические PTY не должны висеть две минуты после закрытия страницы:
-  // клиентского состояния вкладок всё равно нет, поэтому закрываем их сразу.
-  window.addEventListener("pagehide", () => {
-    tabs.forEach((tab) => {
-      if (tab.kind !== "shell" || !tab.ws) return;
-      try {
-        if (tab.ws.readyState === WebSocket.OPEN) {
-          tab.ws.send(JSON.stringify({ type: "close" }));
-        }
-      } catch (_) {}
-    });
-  });
-
   // ── init ───────────────────────────────────────────────────────────────
-  // Терминал на главной виден сразу: вкладка сценария активна, рядом уже
-  // открыта диагностическая вкладка, поэтому psql/docker доступны без
-  // переключения страниц.
-  createRunTab(true);
-  createShellTab(false);
+  // Вкладки восстанавливаются из sessionStorage и переподключаются к живым
+  // PTY; если сохранённого состояния нет — открываем сценарий и диагностику,
+  // чтобы psql/docker были доступны сразу.
+  if (!restoreTabs()) {
+    createRunTab(true);
+    createShellTab(false);
+  }
   loadCatalog();
   loadHealth();
   loadStatus();

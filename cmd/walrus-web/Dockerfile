@@ -50,7 +50,8 @@ ENV WALRUS_WEB_ADDR=0.0.0.0:8080 \
     WALRUS_WEB_STATIC_DIR=/app/web \
     WALRUS_SCENARIOS_DIR=/app/scenarios \
     WALRUS_STATE_DB=/data/state.db \
-    WALRUS_DB_HOST=host.docker.internal
+    WALRUS_DB_HOST=host.docker.internal \
+    WALRUS_READONLY=1
 
 EXPOSE 8080
 ENTRYPOINT ["/app/walrus-web"]

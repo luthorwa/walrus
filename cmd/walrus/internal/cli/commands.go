@@ -165,6 +165,9 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
 		Short: "Запустить сценарий по id, title или случайный",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := rejectReadonly("walrus run"); err != nil {
+				return err
+			}
 			return runner.Run(cmd.Context(), runner.Options{
 				ScenariosDir: opts.scenariosDir,
 				StateDB:      opts.stateDB,
@@ -184,6 +187,9 @@ func newResetCommand(opts *rootOptions) *cobra.Command {
 		Short: "Пересоздать стенд и закрыть активную сессию",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := rejectReadonly("walrus reset"); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
 
 			if err := runCompose(cmd.Context(), out, "down", "-v"); err != nil {

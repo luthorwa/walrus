@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
@@ -146,5 +147,27 @@ func TestRunManagerCancelWithoutRun(t *testing.T) {
 	m := newRunManager(context.Background(), runner.Options{}, newHub())
 	if m.Cancel() {
 		t.Fatal("Cancel без прогона должен вернуть false")
+	}
+}
+
+// Идентификатор сессии — это единственный пропуск к уже созданному PTY,
+// поэтому он обязан быть длинным и непредсказуемым.
+func TestNewTermIDIsRandomHex(t *testing.T) {
+	seen := make(map[string]struct{}, 64)
+	for i := 0; i < 64; i++ {
+		id, err := newTermID()
+		if err != nil {
+			t.Fatalf("newTermID: %v", err)
+		}
+		if len(id) != 32 {
+			t.Fatalf("длина id = %d (%q), ожидалось 32 hex-символа", len(id), id)
+		}
+		if _, err := hex.DecodeString(id); err != nil {
+			t.Fatalf("id %q не hex: %v", id, err)
+		}
+		if _, dup := seen[id]; dup {
+			t.Fatalf("id %q повторился", id)
+		}
+		seen[id] = struct{}{}
 	}
 }

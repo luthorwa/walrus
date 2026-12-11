@@ -98,14 +98,20 @@ func (m *termManager) Create() (*termSession, error) {
 	}
 	m.mu.Unlock()
 
-	cred, home := m.identity()
+	id, err := newTermID()
+	if err != nil {
+		return nil, err
+	}
+	cred, home, err := m.identity()
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(shell, "-i")
 	cmd.Dir = termWorkDir
 	cmd.Env = m.env(shell, home)
 
 	size := &pty.Winsize{Cols: 100, Rows: 28}
 	var ptmx *os.File
-	var err error
 	if cred != nil {
 		// Credential меняет реальный uid/gid до exec: PS1 с \u покажет walrus,
 		// а группы дают доступ к docker.sock, не делая пользователя root.
@@ -126,7 +132,7 @@ func (m *termManager) Create() (*termSession, error) {
 	// Баннер кладём в историю до запуска readLoop: тогда он окажется над
 	// prompt, а не вставится поверх него через таймер.
 	s := &termSession{
-		id:      newTermID(),
+		id:      id,
 		mgr:     m,
 		cmd:     cmd,
 		ptmx:    ptmx,
@@ -214,24 +220,27 @@ func (m *termManager) scenariosDir() string {
 // запущен как root (то есть в контейнере) и такой пользователь есть в образе.
 // В группы добавляется gid docker.sock: иначе docker CLI внутри вкладки
 // получит permission denied на сокете.
-func (m *termManager) identity() (*syscall.Credential, string) {
+//
+// Отсутствие пользователя — ошибка, а не повод молча работать от root:
+// незаметный откат превращал бы подмену прав в декорацию.
+func (m *termManager) identity() (*syscall.Credential, string, error) {
 	if os.Geteuid() != 0 {
-		return nil, ""
+		return nil, "", nil
 	}
 	u, err := user.Lookup(termUser)
 	if err != nil {
-		return nil, ""
+		return nil, "", fmt.Errorf("пользователь %q не найден в образе: %w", termUser, err)
 	}
 	uid, errUID := strconv.ParseUint(u.Uid, 10, 32)
 	gid, errGID := strconv.ParseUint(u.Gid, 10, 32)
 	if errUID != nil || errGID != nil {
-		return nil, ""
+		return nil, "", fmt.Errorf("некорректные uid/gid пользователя %q: %s:%s", termUser, u.Uid, u.Gid)
 	}
 	groups := []uint32{uint32(gid)}
 	if socketGID, ok := dockerSocketGID(); ok && socketGID != groups[0] {
 		groups = append(groups, socketGID)
 	}
-	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, u.HomeDir
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: groups}, u.HomeDir, nil
 }
 
 func dockerSocketGID() (uint32, bool) {
@@ -267,10 +276,14 @@ func (m *termManager) env(shell, home string) []string {
 		"PGHOST":            host,
 		"PGPORT":            "5432",
 		"PGUSER":            "postgres",
-		"PGPASSWORD":        "postgres",
+		"PGPASSWORD":        "walrus",
 		"PGDATABASE":        "postgres",
 		"PGCONNECT_TIMEOUT": "3",
 		"WALRUS_DB_HOST":    host,
+		// Вкладка диагностическая: сценарии запускаются из интерфейса или
+		// CLI на хосте, иначе появилась бы вторая БД и вторая активная
+		// сессия на том же стенде. См. internal/cli/readonly.go.
+		"WALRUS_READONLY": "1",
 	}
 	if dir := m.scenariosDir(); dir != "" {
 		values["WALRUS_SCENARIOS_DIR"] = dir
@@ -303,12 +316,17 @@ func mergeEnv(base []string, values map[string]string) []string {
 	return out
 }
 
-func newTermID() string {
-	buf := make([]byte, 8)
+// newTermID отдаёт 128-битный случайный идентификатор сессии. Он работает как
+// bearer-токен: по ?id= клиент подключается к уже существующему PTY, поэтому
+// предсказуемых значений (время, счётчик, pid) быть не должно. При отказе
+// crypto/rand сессия не создаётся — молчаливый откат к времени отдавал бы
+// угадываемую оболочку.
+func newTermID() (string, error) {
+	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
+		return "", fmt.Errorf("случайный id терминальной сессии: %w", err)
 	}
-	return hex.EncodeToString(buf)
+	return hex.EncodeToString(buf), nil
 }
 
 func (s *termSession) attach(c *wsClient) {
