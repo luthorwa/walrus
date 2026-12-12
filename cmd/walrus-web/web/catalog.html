@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Сценарии — Walrus</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/catalog.css">
+</head>
+<body>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <a href="/" class="brand" aria-label="Walrus — в консоль">
+        <img class="brand-logo" src="/walrus-logo-dark.svg" alt="Walrus" width="133" height="34">
+      </a>
+      <nav class="topnav" aria-label="Разделы">
+        <a class="topnav-link" href="/">Консоль</a>
+        <a class="topnav-link active" href="/catalog" aria-current="page">Сценарии</a>
+      </nav>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <span class="cluster-meta">pg-16.4 · local-cluster</span>
+    </div>
+
+    <div class="topbar-right">
+      <div class="node-pills" id="node-pills" aria-label="Состояние узлов кластера"></div>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <span class="conn-status" id="conn-status" aria-live="polite">
+        <span class="dot dot-danger" aria-hidden="true"></span>
+        <span>offline</span>
+      </span>
+    </div>
+  </header>
+
+  <main class="catalog-page" aria-labelledby="catalog-h1">
+    <section class="catalog-header">
+      <div>
+        <div class="eyebrow" id="catalog-eyebrow">CHAOS ENGINEERING</div>
+        <h1 class="catalog-title" id="catalog-h1">Сценарии</h1>
+        <p class="catalog-subtitle">Инциденты и SQL-ловушки на настоящем стенде</p>
+      </div>
+      <div class="stats-strip" aria-label="Сводка каталога">
+        <div class="stat-box">
+          <div class="stat-label">Каталог</div>
+          <div class="stat-value" id="stat-total">…</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Разделы</div>
+          <div class="stat-value" id="stat-categories">…</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Кластер</div>
+          <div class="stat-value" id="stat-health">проверяю…</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="session-banner" id="session-banner" role="status" aria-live="polite" hidden>
+      <div class="session-banner-left">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="session-banner-label">Активная сессия</span>
+        <span class="session-banner-id" id="session-banner-id"></span>
+      </div>
+      <a class="session-banner-link" href="/">Вернуться в терминал →</a>
+    </div>
+
+    <section class="toolbar" aria-label="Поиск и фильтрация сценариев">
+      <div class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+        </svg>
+        <input type="search" id="search-input" class="search-input" placeholder="Поиск по id, названию, описанию…" autocomplete="off" aria-label="Поиск по id, названию, описанию">
+        <span class="search-kbd" aria-hidden="true">/</span>
+      </div>
+      <div class="chips-row" id="chips-row" role="tablist" aria-label="Категории сценариев"></div>
+    </section>
+
+    <section class="card-grid" id="card-grid" aria-label="Список сценариев" aria-busy="true"></section>
+
+    <p class="catalog-note">
+      Нажмите на карточку, чтобы открыть сценарий: описание, подсказки и запуск
+      в терминале.
+    </p>
+  </main>
+
+<script src="/catalog.js"></script>
+</body>
+</html>

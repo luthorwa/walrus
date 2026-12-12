@@ -1,0 +1,197 @@
+/* Карточка сценария — отдельная страница. Общие токены, топбар, панели,
+   подсказки, кнопки и мета-полоса берутся из app.css; здесь раскладка. */
+
+/* Консоль держит body без прокрутки: её панели скроллятся сами. Карточка —
+   обычная страница, поэтому возвращаем прокрутку body. */
+body {
+  height: auto;
+  min-height: 100vh;
+  overflow-y: auto;
+}
+
+.scenario-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 32px 32px 56px;
+}
+
+/* ── Верхняя строка ─────────────────────────────────────────────────────── */
+
+.detail-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.back-link {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  text-decoration: none;
+  padding: 4px 0;
+  transition: color 140ms ease;
+}
+
+.back-link:hover {
+  color: var(--text-primary);
+}
+
+/* ── Заголовок карточки ─────────────────────────────────────────────────── */
+
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 18px;
+}
+
+.detail-main {
+  min-width: 0;
+}
+
+.detail-title {
+  font-size: 38px;
+  line-height: 1.15;
+  font-weight: 500;
+  letter-spacing: -0.028em;
+  color: var(--text-primary);
+  margin: 0 0 8px;
+  word-break: break-word;
+}
+
+.detail-desc {
+  max-width: 70ch;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.detail-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.detail-actions .btn {
+  text-decoration: none;
+}
+
+.detail-actions .btn.is-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.scenario-page .meta-strip {
+  margin-bottom: 16px;
+}
+
+/* ── Подсказки и рекорд ─────────────────────────────────────────────────── */
+
+.scenario-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: start;
+}
+
+.side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.shared-note {
+  margin-top: 16px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+/* ── Ошибка загрузки ────────────────────────────────────────────────────── */
+
+.scenario-error {
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 32px 20px;
+  text-align: center;
+}
+
+.scenario-error[hidden] {
+  display: none;
+}
+
+.scenario-error-title {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+
+.scenario-error-text {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 16px;
+}
+
+.scenario-error .btn {
+  text-decoration: none;
+}
+
+/* ── Адаптив ────────────────────────────────────────────────────────────── */
+
+@media (max-width: 900px) {
+  .scenario-page {
+    padding: 24px 18px 44px;
+  }
+
+  .detail-header {
+    flex-direction: column;
+  }
+
+  .detail-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .scenario-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .scenario-page .meta-strip {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .scenario-page {
+    padding: 20px 12px 36px;
+  }
+
+  .detail-title {
+    font-size: 30px;
+  }
+
+  .detail-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

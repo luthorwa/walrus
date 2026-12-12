@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -67,9 +68,22 @@ func (s *server) routes() {
 	s.mux.HandleFunc("GET /api/run/ws", s.handleWS)
 	s.mux.HandleFunc("POST /api/run/cancel", s.handleRunCancel)
 	s.mux.HandleFunc("GET /api/term/ws", s.handleTermWS)
+	s.mux.HandleFunc("GET /catalog", s.handleCatalog)
+	s.mux.HandleFunc("GET /scenario/{id}", s.handleScenarioPage)
 
 	static := http.FileServer(http.Dir(s.cfg.StaticDir))
-	s.mux.Handle("/", static)
+	s.mux.Handle("/", noCache(static))
+}
+
+// noCache заставляет браузер ревалидировать статику. Образ пересобирается с
+// новыми CSS/JS, а Chrome иначе показывает старые файлы из кеша — из-за этого
+// новые элементы выглядят «сломанными» (например, ссылки без стилей). Для
+// локальной консоли лишний 304-запрос дешевле такого рассинхрона.
+func noCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +115,20 @@ type catalogDTO struct {
 type cardDTO struct {
 	scenarioDTO
 	Hints []string `json:"hints"`
+}
+
+// handleCatalog отдаёт каталог сценариев по короткому адресу. Страница лежит
+// рядом с остальной статикой и открывается из навигации в шапке.
+func (s *server) handleCatalog(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, filepath.Join(s.cfg.StaticDir, "catalog.html"))
+}
+
+// handleScenarioPage отдаёт карточку сценария. Сам сценарий и подсказки
+// подгружает клиент через /api/scenarios/{id}; страница общая для всех id.
+func (s *server) handleScenarioPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFile(w, r, filepath.Join(s.cfg.StaticDir, "scenario.html"))
 }
 
 func (s *server) handleScenarios(w http.ResponseWriter, r *http.Request) {

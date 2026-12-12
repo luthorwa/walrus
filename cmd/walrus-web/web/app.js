@@ -1980,6 +1980,41 @@
     createRunTab(true);
     createShellTab(false);
   }
+
+  // Переходы из каталога: ?node=pg2 открывает psql к узлу, ?scenario=5 —
+  // карточку сценария. Ссылки живут в шапке каталога и в его карточках.
+  (function applyDeepLink() {
+    const params = new URLSearchParams(location.search);
+    const node = (params.get("node") || "").trim();
+    if (node) {
+      openNodeTab(node);
+      return;
+    }
+    const scenario = Number(params.get("scenario"));
+    if (Number.isFinite(scenario) && scenario > 0) {
+      const autoRun = params.get("run") === "1";
+      openScenario(scenario).then(() => {
+        if (!autoRun || !state.card || state.card.id !== scenario) return;
+        // Проверяем активную сессию перед запуском: ссылка «Запустить в
+        // терминале» не должна открывать второй прогон на общем стенде.
+        loadStatus().then(() => {
+          // Параметр run одноразовый: убираем его из адреса, чтобы обновление
+          // страницы после завершения прогона не запускало сценарий снова.
+          try {
+            const url = new URL(location.href);
+            if (url.searchParams.has("run")) {
+              url.searchParams.delete("run");
+              history.replaceState(null, "", url.pathname + url.search);
+            }
+          } catch (_) {}
+          if (!state.active && !state.runStarting && !state.cancelling) {
+            runScenario();
+          }
+        });
+      });
+    }
+  })();
+
   loadCatalog();
   loadHealth();
   loadStatus();

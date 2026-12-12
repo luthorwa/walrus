@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Сценарий — Walrus</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/scenario.css">
+</head>
+<body>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <a href="/" class="brand" aria-label="Walrus — в консоль">
+        <img class="brand-logo" src="/walrus-logo-dark.svg" alt="Walrus" width="133" height="34">
+      </a>
+      <nav class="topnav" aria-label="Разделы">
+        <a class="topnav-link" href="/">Консоль</a>
+        <a class="topnav-link active" href="/catalog" aria-current="page">Сценарии</a>
+      </nav>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <span class="cluster-meta">pg-16.4 · local-cluster</span>
+    </div>
+
+    <div class="topbar-right">
+      <div class="node-pills" id="node-pills" aria-label="Состояние узлов кластера"></div>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <span class="conn-status" id="conn-status" aria-live="polite">
+        <span class="dot dot-danger" aria-hidden="true"></span>
+        <span>offline</span>
+      </span>
+    </div>
+  </header>
+
+  <main class="scenario-page" aria-labelledby="scenario-title">
+    <div class="detail-top-row">
+      <a class="back-link" href="/catalog">← Все сценарии</a>
+      <span class="session-chip idle" id="session-chip" role="status">
+        <span class="dot dot-healthy" id="session-chip-dot" aria-hidden="true"></span>
+        <span id="session-chip-text">нет активной сессии</span>
+      </span>
+    </div>
+
+    <div class="session-banner" id="session-banner" role="status" aria-live="polite" hidden>
+      <div class="session-banner-left">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="session-banner-label">Активная сессия</span>
+        <span class="session-banner-id" id="session-banner-id"></span>
+      </div>
+      <a class="session-banner-link" href="/">Вернуться в терминал →</a>
+    </div>
+
+    <header class="detail-header" id="scenario-header">
+      <div class="detail-main">
+        <div class="detail-id-row">
+          <span class="card-index" id="detail-index">#---</span>
+          <span class="cat-pill" id="detail-cat">—</span>
+        </div>
+        <h1 class="detail-title" id="scenario-title">Загрузка…</h1>
+        <p class="detail-desc" id="detail-desc"></p>
+      </div>
+
+      <div class="detail-actions">
+        <a class="btn btn-primary" id="run-link" href="#" hidden>
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><polygon points="6,4 20,12 6,20"></polygon></svg>
+          <span id="run-label">Запустить в терминале</span>
+        </a>
+        <button type="button" class="btn btn-ghost" id="copy-cli" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="11" height="11" rx="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+          <span id="copy-cli-label">Скопировать CLI-команду</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="meta-strip" id="scenario-meta" aria-label="Метаданные сценария">
+      <div class="meta-item">
+        <span class="meta-item-label">Лучшее время</span>
+        <span class="meta-item-val" id="meta-best">—</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-item-label">Подсказок</span>
+        <span class="meta-item-val" id="meta-hints">—</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-item-label">Категория</span>
+        <span class="meta-item-val" id="meta-category">—</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-item-label">Стенд</span>
+        <span class="meta-item-val" id="meta-health">проверяю…</span>
+      </div>
+    </div>
+
+    <div class="scenario-grid" id="scenario-grid">
+      <section class="panel" aria-labelledby="hints-heading">
+        <div class="panel-header">
+          <h2 class="panel-title" id="hints-heading">ПОДСКАЗКИ</h2>
+          <span class="panel-counter" id="hints-counter">0 / 0</span>
+        </div>
+        <div class="hint-list" id="hint-list"></div>
+        <p class="panel-note">
+          Подсказки в карточке не расходуют попытку. Команда
+          <code>hint</code> в терминале — расходует.
+        </p>
+      </section>
+
+      <aside class="side-col" aria-label="Личный рекорд">
+        <section class="panel" aria-labelledby="pb-heading">
+          <div class="panel-header">
+            <h2 class="panel-title" id="pb-heading">ЛИЧНЫЙ РЕКОРД</h2>
+          </div>
+          <div class="pb-rows">
+            <div class="pb-row">
+              <span class="pb-label">Лучшее время</span>
+              <span class="pb-val" id="pb-best">—</span>
+            </div>
+            <div class="pb-row">
+              <span class="pb-label">Подсказок</span>
+              <span class="pb-val" id="pb-hints">—</span>
+            </div>
+          </div>
+          <div class="cli-box">
+            <code class="cli-cmd" id="pb-cmd">walrus run —</code>
+            <button type="button" class="btn-icon" id="pb-copy" aria-label="Скопировать команду" title="Скопировать команду" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="11" height="11" rx="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+            </button>
+          </div>
+          <p class="panel-note">
+            Запуск открывает консоль и стартует сценарий на стенде.
+            Все вкладки и CLI делят одну активную сессию.
+          </p>
+        </section>
+      </aside>
+    </div>
+
+    <div class="scenario-error" id="scenario-error" hidden>
+      <div class="scenario-error-title">Сценарий не найден</div>
+      <p class="scenario-error-text" id="scenario-error-text"></p>
+      <a class="btn btn-ghost" href="/catalog">Вернуться в каталог</a>
+    </div>
+
+    <p class="shared-note">
+      Все вкладки и CLI делят одну активную сессию. Ввод в любой вкладке виден во всех.
+    </p>
+  </main>
+
+<script src="/scenario.js"></script>
+</body>
+</html>

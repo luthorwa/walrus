@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/luthorwa/walrus/internal/runner"
@@ -53,8 +55,10 @@ func newTestServer(t *testing.T) *server {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"one.yaml": scenarioOne,
-		"two.yaml": scenarioTwo,
+		"one.yaml":      scenarioOne,
+		"two.yaml":      scenarioTwo,
+		"catalog.html":  "<!doctype html><title>Сценарии</title>",
+		"scenario.html": "<!doctype html><title>Сценарий</title>",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 			t.Fatalf("запись сценария: %v", err)
@@ -171,5 +175,65 @@ func TestHealthAPIWithoutDocker(t *testing.T) {
 	}
 	if health.Error == "" || health.Nodes == nil || len(health.Nodes) != 0 {
 		t.Fatalf("неверный ответ health: %+v", health)
+	}
+}
+
+// Каталог открывается по короткому адресу /catalog и отдаётся как HTML из
+// того же статического каталога, что и консоль.
+func TestCatalogPage(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/catalog")
+	if err != nil {
+		t.Fatalf("GET /catalog: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, ожидался 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("Content-Type = %q, ожидался text/html", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("Cache-Control = %q, ожидался no-cache", cc)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("чтение тела: %v", err)
+	}
+	if !strings.Contains(string(body), "Сценарии") {
+		t.Fatalf("в ответе нет заголовка каталога: %q", string(body))
+	}
+}
+
+// Карточка сценария отдаётся по /scenario/{id} тем же статическим файлом:
+// id разбирает клиент, сервер не подставляет данные в HTML.
+func TestScenarioPage(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/scenario/1")
+	if err != nil {
+		t.Fatalf("GET /scenario/1: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, ожидался 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("Content-Type = %q, ожидался text/html", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("Cache-Control = %q, ожидался no-cache", cc)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("чтение тела: %v", err)
+	}
+	if !strings.Contains(string(body), "Сценарий") {
+		t.Fatalf("в ответе нет заголовка карточки: %q", string(body))
 	}
 }
