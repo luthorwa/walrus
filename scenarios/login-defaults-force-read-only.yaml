@@ -1,7 +1,14 @@
 id: 34
+grade: middle
 category: sql-correctness
 title: login-defaults-force-read-only
-description: "После смены профиля роль приложения входит в read-only транзакции"
+description: "Под ролью walrus_lab_read_only_client приложение получает ошибку cannot execute INSERT in a read-only transaction на primary, хотя pg_is_in_recovery() возвращает false и default_transaction_read_only в конфигурации выключен."
+solution: |
+  Почему возникает. Команда ALTER ROLE ... SET сохраняет настройку в pg_db_role_setting, и PostgreSQL применяет её к каждой новой сессии этой роли. Значение перекрывает общесистемный конфиг, поэтому проверка pg_is_in_recovery и postgresql.conf ничего не находит. Роль могла получить настройку из шаблона при массовом создании учёток.
+
+  Как исправить. Посмотрите pg_db_role_setting для этой роли: в setconfig будет default_transaction_read_only=on. Снимите настройку командой ALTER ROLE walrus_lab_read_only_client RESET default_transaction_read_only. Переподключитесь: уже открытые сессии сохраняют прежний режим. Проверьте SHOW default_transaction_read_only и выполните тестовый INSERT под этой ролью.
+
+  Как не допустить. Управляйте ролями и их настройками через миграции, а не руками на проде. Не копируйте профили доступа из шаблонов без ревью. Добавьте в CI проверку записи под сервисной ролью и периодический аудит pg_db_role_setting.
 inject:
 - type: sql
   target: primary

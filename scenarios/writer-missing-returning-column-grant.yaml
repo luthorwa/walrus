@@ -1,7 +1,14 @@
 id: 65
+grade: middle
 category: sql-correctness
 title: writer-missing-returning-column-grant
-description: "INSERT разрешён, но приложение не может получить ID через RETURNING"
+description: "Вставка заказа в walrus_30_acl_return.items от имени роли walrus_30_acl_return_client проходит, а тот же INSERT с RETURNING id завершается ошибкой permission denied."
+solution: |
+  Почему возникает. Права в PostgreSQL разделены по операциям: INSERT разрешает запись строк, но RETURNING читает столбцы и требует SELECT на них. Роли выдали только INSERT на items, поэтому сама вставка проходит, а возврат сгенерированного id обрывается ошибкой permission denied.
+
+  Как исправить. Проверьте права через has_table_privilege и has_column_privilege или посмотрите ACL таблицы, подтвердив, что INSERT есть, а SELECT на id нет. Выдайте точечное право GRANT SELECT (id) ON items нужной роли — этого достаточно для RETURNING id — и повторите вставку от имени роли, убедившись, что вернулся идентификатор. Не выдавайте SELECT на всю таблицу, если в ней есть закрытые столбцы.
+
+  Как не допустить. Описывайте в миграциях не только табличные, но и столбцовые гранты для RETURNING и проверяйте их на реальной роли в тесте. При добавлении RETURNING в новый код сверяйтесь с набором прав роли, а для аудита периодически сравнивайте ACL таблиц и столбцов с ожидаемой матрицей доступа.
 inject:
 - type: sql
   target: primary
@@ -26,6 +33,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Начните с has_table_privilege и has_column_privilege по роли walrus_30_acl_return_client и таблице items."
 - "Разделите право записи и право чтения столбца из RETURNING. Для ремонта достаточно SELECT (id), не выдавайте SELECT на всю таблицу."
 - "Проверочный ремонт: GRANT SELECT (id) ON walrus_30_acl_return.items TO walrus_30_acl_return_client;"
 resolve:

@@ -1,7 +1,14 @@
 id: 51
+grade: middle
 category: sql-correctness
 title: replica-identity-missing-for-cdc
-description: "Изменения строк не работают после добавления таблицы в CDC"
+description: "Публикация walrus_lab_pub_ident_pub передаёт UPDATE и DELETE по таблице walrus_lab_pub_ident.items, но изменения не применяются на подписчике и падают с ошибкой о replica identity: строку не удаётся однозначно найти."
+solution: |
+  Почему возникает. Для UPDATE и DELETE логическая репликация должна однозначно находить строку на подписчике по старому ключу. У items нет первичного ключа, а REPLICA IDENTITY осталась default, поэтому PostgreSQL не может передать идентификатор строки и отклоняет изменение.
+
+  Как исправить. Проверить relreplident в pg_class, набор операций в публикации и наличие уникального индекса по NOT NULL столбцу. В таблице уже есть индекс items_external_id_key, его и назначить: ALTER TABLE walrus_lab_pub_ident.items REPLICA IDENTITY USING INDEX items_external_id_key. Затем повторить UPDATE и убедиться, что подписчик применил изменение.
+
+  Как не допустить. Для таблиц в публикациях с UPDATE и DELETE требовать первичный ключ или заранее выбранный уникальный NOT NULL индекс. Проверять relreplident при подключении таблицы к CDC и в ревью миграций, а также держать тест на UPDATE и DELETE через публикацию.
 inject:
 - type: sql
   target: primary

@@ -1,7 +1,14 @@
 id: 32
+grade: middle
 category: sql-correctness
 title: keyset-cursor-skips-equal-timestamps
-description: "Постраничная выгрузка пропускает строки с одинаковым временем"
+description: "Функция walrus_30_cursor_tie.page_after по таблице items теряет записи с одинаковым created_at: после курсора с временем 10:00 и id 1 она возвращает только id 3, хотя в items есть ещё id 2 с тем же временем."
+solution: |
+  Почему возникает. Keyset-пагинация обязана сравнивать весь состав ORDER BY, а в условии осталось только created_at > p_time. Параметр p_id принимается, но нигде не используется, поэтому строки с тем же временем и большим id отбрасываются. Клиент видит, что страница короче ожидаемого, и часть элементов пропадает совсем.
+
+  Как исправить. Вызовите page_after для времени 10:00 и id 1 и сравните результат с прямым SELECT по таблице. Перепишите условие на сравнение пары: (i.created_at, i.id) > (p_time, p_id), сохранив ORDER BY i.created_at, i.id и LIMIT. Индекс items_cursor_idx уже покрывает оба столбца, поэтому план останется индексным. После правки та же страница должна вернуть id 2 и 3.
+
+  Как не допустить. Добавьте тест с дубликатами в ключе сортировки: он ловит потерю строк сразу. Держите правило, что любой keyset-курсор включает уникальный tie-breaker. Проверяйте, что все параметры функции-курсора реально участвуют в условии.
 inject:
 - type: sql
   target: primary
@@ -28,6 +35,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Начните с вызова page_after для 10:00 и id 1 и сравните выдачу с прямым SELECT по items."
 - "Сравните состав ORDER BY и курсора. Нужен уникальный упорядочивающий суффикс и такое же сравнение пары полей."
 - "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_30_cursor_tie.page_after(p_time timestamptz,p_id int) RETURNS TABLE(id int) LANGUAGE sql STABLE AS $f$ SELECT i.id FROM walrus_30_cursor_tie.items i WHERE (i.created_at,i.id)>(p_time,p_id) ORDER BY i.created_at,i.id LIMIT 2 $f$;"
 resolve:

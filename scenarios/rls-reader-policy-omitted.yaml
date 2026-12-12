@@ -1,7 +1,14 @@
 id: 53
+grade: middle
 category: sql-correctness
 title: rls-reader-policy-omitted
-description: "Роль приложения внезапно видит пустую таблицу из-за RLS"
+description: "Роль walrus_lab_rls_select_client после включения RLS на таблице walrus_lab_rls_select.documents получает ноль строк вместо двух документов арендатора 42, хотя SELECT роли выдан. Под администратором те же строки видны."
+solution: |
+  Почему возникает. На documents включили ROW LEVEL SECURITY и выдали роли SELECT, но не создали ни одной политики. При включённом RLS и отсутствии подходящей политики PostgreSQL по умолчанию не показывает ни одной строки, поэтому запрос роли возвращает пустой результат.
+
+  Как исправить. Сравнить результат SELECT под администратором и под ролью walrus_lab_rls_select_client, затем посмотреть pg_policy для таблицы. Создать политику только на чтение для арендатора 42: CREATE POLICY tenant_reader ON walrus_lab_rls_select.documents FOR SELECT TO walrus_lab_rls_select_client USING (tenant_id = 42). Повторить запрос под ролью и убедиться, что видны только её строки.
+
+  Как не допустить. Включать RLS и создавать политики одной миграцией, а не по частям. Тестировать доступ под каждой прикладной ролью, включая случаи с чужими строками и с отсутствием строк, и не отключать RLS ради быстрого исправления.
 inject:
 - type: sql
   target: primary
@@ -31,6 +38,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Посмотрите pg_policy у walrus_lab_rls_select.documents: при включённом RLS отсутствие политики скрывает все строки."
 - "Сравните результаты администратора и роли walrus_lab_rls_select_client. Не отключайте RLS; создайте политику только для арендатора 42."
 - "Проверочный ремонт: CREATE POLICY tenant_reader ON walrus_lab_rls_select.documents FOR SELECT TO walrus_lab_rls_select_client USING (tenant_id = 42);"
 resolve:

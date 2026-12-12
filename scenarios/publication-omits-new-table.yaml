@@ -1,7 +1,14 @@
 id: 49
+grade: middle
 category: sql-correctness
 title: publication-omits-new-table
-description: "Новая таблица не попала в публикацию CDC"
+description: "Таблица walrus_lab_pub_table.returns создана и заполнена, но в публикации walrus_lab_pub_table_pub её нет: подписчик получает изменения только по orders, и данные возвратов до него не доезжают."
+solution: |
+  Почему возникает. Публикация создавалась явным списком таблиц: FOR TABLE walrus_lab_pub_table.orders. Такой список не пополняется автоматически, поэтому созданная позже returns не попала в публикацию, и её изменения не уходят в поток логической репликации.
+
+  Как исправить. Сравнить pg_publication_tables с ожидаемым списком таблиц релиза и добавить недостающую: ALTER PUBLICATION walrus_lab_pub_table_pub ADD TABLE walrus_lab_pub_table.returns. На подписчике проверить наличие таблицы и при необходимости обновить подписку через ALTER SUBSCRIPTION ... REFRESH PUBLICATION. Затем вставить строку в returns и убедиться, что она появилась у подписчика.
+
+  Как не допустить. Там, где это допустимо, использовать публикацию FOR ALL TABLES. Иначе добавлять таблицу в публикацию в той же миграции, что и создаёт таблицу, и после релиза сверять pg_publication_tables с перечнем таблиц, которые обязаны реплицироваться.
 inject:
 - type: sql
   target: primary

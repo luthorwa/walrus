@@ -23,9 +23,16 @@
 # безопасно.
 
 id: 74
+grade: middle
 category: ops-incident
 title: idle-in-transaction-blocks-vacuum
-description: "Idle-in-transaction держит xmin и блокирует vacuum"
+description: "Таблица разрастается, хотя autovacuum работает: в pg_stat_activity висит сессия в state = idle in transaction с непустым backend_xmin и давним xact_start. Блокировок в pg_locks при этом нет, ошибок в приложении тоже."
+solution: |
+  Почему возникает. Приложение открыло транзакцию, сделало SELECT и не закоммитило её, а в REPEATABLE READ снимок живёт до конца транзакции. Пока сессия висит в idle in transaction, её backend_xmin удерживает горизонт видимости, и vacuum не может убрать мёртвые версии, которые эта транзакция ещё считает видимыми. Строки и DDL она не блокирует, поэтому по pg_locks виновника не найти.
+
+  Как исправить. Найдите сессии по state = 'idle in transaction' с непустым backend_xmin и посмотрите xact_start и query. Завершите зависшую транзакцию через pg_terminate_backend(pid) и убедитесь, что autovacuum снова может обработать таблицу. На будущее выставьте idle_in_transaction_session_timeout на роли или базе, чтобы такие сессии снимались автоматически.
+
+  Как не допустить. Настройте idle_in_transaction_session_timeout и statement_timeout на уровне ролей приложений и пула. Следите за метриками долгих транзакций и за bloat, а в коде держите транзакцию максимально короткой: не оставляйте открытый BEGIN между запросами пользователя.
 
 inject:
   - type: shell

@@ -1,7 +1,14 @@
 id: 58
+grade: middle
 category: sql-correctness
 title: union-distinct-loses-payments
-description: "Суммарный отчёт теряет независимые платежи равного номинала"
+description: "В отчёте walrus_30_union_all.daily за 1 февраля 2026 года сумма 500 копеек вместо 1500: три независимых платежа по 500 из web и store схлопнулись в один. Отчёт — представление над таблицами web и store."
+solution: |
+  Почему возникает. В определении представления web и store объединены через UNION, который удаляет полностью одинаковые строки. Три платежа по 500 в один день имеют одинаковые day и cents, поэтому все они считаются дублями и схлопываются в одну строку, хотя это разные записи.
+
+  Как исправить. Посмотреть определение представления через pg_get_viewdef и убедиться, что там UNION, а не UNION ALL. Понять, что уникальность платежа определяется id, а не парой day и cents. Заменить UNION на UNION ALL в определении daily через CREATE OR REPLACE VIEW и сверить итог с суммой по web и store отдельно: за 1 февраля должно получиться 1500.
+
+  Как не допустить. По умолчанию использовать UNION ALL там, где объединяются факты, и оставлять UNION только для осознанной дедупликации полного набора столбцов. Включать в подзапрос ключ платежа и покрывать отчёт тестом с одинаковыми суммами в один день.
 inject:
 - type: sql
   target: primary
@@ -29,6 +36,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Посмотрите определение представления daily через pg_get_viewdef."
 - "Разберите разницу UNION и UNION ALL. Дедупликация по сумме и дню не соответствует идентичности платежа."
 - "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_union_all.daily AS SELECT day,sum(cents) AS total FROM (SELECT day,cents FROM walrus_30_union_all.web UNION ALL SELECT day,cents FROM walrus_30_union_all.store) u GROUP BY day;"
 resolve:

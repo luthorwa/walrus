@@ -146,6 +146,21 @@
       </aside>
     </div>
 
+    <section class="panel solution-panel" id="solution-panel" aria-labelledby="solution-heading" hidden>
+      <div class="panel-header">
+        <h2 class="panel-title" id="solution-heading">РАЗБОР</h2>
+        <span class="panel-counter" id="solution-counter">скрыт</span>
+      </div>
+      <p class="panel-note">
+        Подробное объяснение причины, исправления и профилактики. Здесь спойлеры —
+        открывайте после самостоятельной попытки.
+      </p>
+      <div class="solution-body" id="solution-body" hidden></div>
+      <button type="button" class="btn btn-ghost solution-toggle" id="solution-toggle" aria-expanded="false" aria-controls="solution-body">
+        Показать разбор
+      </button>
+    </section>
+
     <div class="scenario-error" id="scenario-error" hidden>
       <div class="scenario-error-title">Сценарий не найден</div>
       <p class="scenario-error-text" id="scenario-error-text"></p>

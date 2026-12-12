@@ -12,9 +12,16 @@
 # служебная роль walrus_pgbouncer_auth, она входит в admin_users.
 
 id: 69
+grade: senior
 category: connection-pooling
 title: pgbouncer-auth-query-broken
-description: "PgBouncer: auth_query сломан, валидные учётные данные отклоняются"
+description: "Вход через PgBouncer на порту 6432 под walrus_admin падает с FATAL: bouncer config error, а прямое подключение к PostgreSQL с тем же паролем работает. Admin console под walrus_admin тоже недоступна."
+solution: |
+  Почему возникает. При динамической аутентификации PgBouncer по auth_query ходит в PostgreSQL за хешем пароля клиента, а auth_query начал ссылаться на несуществующую функцию. Пул не может проверить пароль и отвечает bouncer config error ещё до создания backend-соединения, поэтому прямой вход в PostgreSQL, где проверка идёт по pg_authid, продолжает работать.
+
+  Как исправить. Сравните поведение localhost:6432 и прямого подключения, посмотрите в SHOW CONFIG значения auth_query, auth_user и auth_file, а также лог PgBouncer. Admin console под walrus_admin тоже недоступна, поэтому аварийно входите служебной ролью из userlist.txt: walrus_pgbouncer_auth состоит в admin_users. Верните auth_query на существующую public.walrus_pgbouncer_auth, восстановите владельца и права pgbouncer.ini, сделайте RELOAD под этой служебной ролью и проверьте обычный вход walrus_admin.
+
+  Как не допустить. Храните auth_query в конфиг-менеджменте и проверяйте существование функции при выкатке миграций, а служебную роль из auth_file держите вне обычной ротации паролей — это аварийный доступ. Перед RELOAD прогоняйте smoke-тест аутентификации через пул и добавьте алерт на bouncer config error в логах.
 
 inject:
   - type: shell

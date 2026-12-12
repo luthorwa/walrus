@@ -15,6 +15,7 @@ const validScenario = `
 id: 1
 title: replication-lag
 description: "Репликация отстаёт"
+solution: "Причина: остановлен walreceiver. Исправление: продолжить процесс и проверить лаг. Профилактика: мониторинг лага."
 inject:
   - type: shell
     target: replica
@@ -220,10 +221,23 @@ func TestLoad_MissingDescription(t *testing.T) {
 	}
 }
 
+func TestLoad_MissingSolution(t *testing.T) {
+	content := strings.Replace(validScenario, "solution: \"Причина: остановлен walreceiver. Исправление: продолжить процесс и проверить лаг. Профилактика: мониторинг лага.\"\n", "", 1)
+
+	_, err := loadString(t, content)
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("ожидалась ErrValidation, получено %v", err)
+	}
+	if !strings.Contains(err.Error(), "solution:") {
+		t.Errorf("в тексте ошибки нет упоминания solution: %v", err)
+	}
+}
+
 func TestLoad_EmptyInject(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject: []
 detect:
   - type: sql
@@ -245,6 +259,7 @@ func TestLoad_EmptyDetect(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -263,6 +278,7 @@ func TestLoad_StepShellWithQuery(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -291,6 +307,7 @@ func TestLoad_StepSQLWithCmd(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: sql
     target: primary
@@ -316,6 +333,7 @@ func TestLoad_StepInvalidType(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: http
     target: primary
@@ -340,6 +358,7 @@ func TestLoad_StepEmptyTarget(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: ""
@@ -364,6 +383,7 @@ func TestLoad_DetectShellValid(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -389,6 +409,7 @@ func TestLoad_DetectShellMissingCmd(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -412,6 +433,7 @@ func TestLoad_DetectSQLWithCmd(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -437,6 +459,7 @@ func TestLoad_DetectShellWithQuery(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -462,6 +485,7 @@ func TestLoad_DetectInvalidType(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -486,6 +510,7 @@ func TestLoad_DetectBothExpect(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -511,6 +536,7 @@ func TestLoad_DetectNoExpect(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -534,6 +560,7 @@ func TestLoad_DetectNullExpectTreatedAsAbsent(t *testing.T) {
 	content := `id: 1
 title: "X"
 description: "X"
+solution: "Кратко: причина, исправление, профилактика."
 inject:
   - type: shell
     target: primary
@@ -624,7 +651,7 @@ func TestLoad_UnknownTopLevelKey(t *testing.T) {
 }
 
 func TestLoad_MultipleDocuments(t *testing.T) {
-	content := validScenario + "\n---\nid: 2\ntitle: \"Second\"\ndescription: \"Second\"\n"
+	content := validScenario + "\n---\nid: 2\ntitle: \"Second\"\ndescription: \"Second\"\nsolution: \"Second\"\n"
 
 	_, err := loadString(t, content)
 	if !errors.Is(err, ErrValidation) {
@@ -662,7 +689,7 @@ detect: []
 	}
 
 	msg := err.Error()
-	for _, want := range []string{"id:", "title:", "description:", "inject", "detect"} {
+	for _, want := range []string{"id:", "title:", "description:", "solution:", "inject", "detect"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("в составной ошибке нет %q: %v", want, err)
 		}
@@ -730,6 +757,7 @@ func TestLoadDir_SortedAndFiltered(t *testing.T) {
 		return `id: ` + strconv.Itoa(id) + `
 title: "` + title + `"
 description: "` + title + `"
+solution: "` + title + `"
 inject:
   - type: shell
     target: primary

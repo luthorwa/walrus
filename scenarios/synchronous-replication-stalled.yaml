@@ -25,9 +25,16 @@
 # версии ТЗ.
 
 id: 71
+grade: senior
 category: ops-incident
 title: synchronous-replication-stalled
-description: "Синхронная репликация зависла: коммиты не завершаются"
+description: "Записи на primary зависают без ошибок: COMMIT в pg_stat_activity висит с wait_event = SyncRep, чтения при этом идут, а CPU и диск спокойны."
+solution: |
+  Почему возникает. При синхронной репликации COMMIT ждёт подтверждения от реплики, перечисленной в synchronous_standby_names. В список вписали имя узла, которого в кластере нет: опечатка или пересозданный узел с другим application_name. После reload каждый коммит ждёт реплику, которая никогда не ответит, и ошибки при этом нет, поэтому симптом выглядит как зависшее приложение.
+
+  Как исправить. Найдите зависшие сессии в pg_stat_activity по wait_event = SyncRep и сравните текущее synchronous_standby_names из pg_settings с реальными application_name из pg_stat_replication. Верните корректный список имён pg1, pg2, pg3 либо сбросьте параметр: ALTER SYSTEM RESET synchronous_standby_names и SELECT pg_reload_conf, контекст sighup, рестарт не нужен. Убедитесь, что ожидающие коммиты завершились; оставшиеся сессии снимите через pg_terminate_backend и проверьте обычный INSERT с COMMIT.
+
+  Как не допустить. Не редактируйте synchronous_standby_names вручную в обход Patroni: имя реплики — это её application_name, и оно должно совпадать с полем name. Добавьте алерт на долгие COMMIT с wait_event = SyncRep и проверяйте настройку после каждого failover или пересоздания узла.
 
 inject:
   - type: shell

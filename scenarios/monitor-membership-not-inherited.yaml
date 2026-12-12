@@ -1,7 +1,14 @@
 id: 37
+grade: middle
 category: sql-correctness
 title: monitor-membership-not-inherited
-description: "У сборщика метрик есть членство, но права мониторинга не наследуются"
+description: "Сборщик метрик под ролью walrus_train_metrics_reader видит в pg_stat_activity только собственные сессии, хотя роль получила членство pg_monitor и ошибок при выдаче не было."
+solution: |
+  Почему возникает. GRANT ... WITH INHERIT FALSE создаёт членство, но не даёт пользоваться правами автоматически. Роль видит только собственные строки в pg_stat_activity, потому что pg_read_all_stats доступен лишь после SET ROLE. Драйвер метрик SET ROLE не выполняет, поэтому права pg_monitor фактически не работают.
+
+  Как исправить. Проверьте флаг inherit_option для гранта pg_monitor в pg_auth_members. Перевыдайте членство с наследованием: GRANT pg_monitor TO walrus_train_metrics_reader WITH INHERIT TRUE. Переподключите сборщик и проверьте pg_has_role('walrus_train_metrics_reader', 'pg_read_all_stats', 'USAGE') и число строк в pg_stat_activity.
+
+  Как не допустить. Проверяйте действующие права через pg_has_role, а не только наличие членства. Запретите INHERIT FALSE для сервисных ролей и контролируйте это на ревью миграций. Добавьте в CI тест, что сборщик метрик видит чужие сессии.
 inject:
   - type: sql
     target: primary

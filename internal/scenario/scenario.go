@@ -48,8 +48,13 @@ type Scenario struct {
 	// Title - короткое уникальное имя сценария (бывший строковый id).
 	// По нему тоже можно запускать: walrus run replication-lag.
 	Title string `yaml:"title"`
-	// Description - человекочитаемое описание (бывший title).
+	// Description - краткий контекст проблемы: что именно наблюдает
+	// пользователь и где. Описание не должно раскрывать решение.
 	Description string `yaml:"description"`
+	// Solution - подробный разбор: почему проблема возникает, как её
+	// устранить и как не допустить в реальной эксплуатации. Показывается
+	// в карточке сценария после явного раскрытия (спойлер).
+	Solution string `yaml:"solution"`
 	// Category - необязательная группа сценария: ops-incident для инцидентов
 	// на кластере, sql-correctness для ловушек в SQL/схеме. Старые сценарии
 	// пока могут не указывать поле.
@@ -228,6 +233,8 @@ func decode(data []byte) (*Scenario, error) {
 	// grade пишут и строчными, и с заглавной: приводим к каноническому виду
 	// один раз при загрузке, чтобы API и UI не зависели от регистра в YAML.
 	sc.Grade = strings.ToLower(strings.TrimSpace(sc.Grade))
+	sc.Description = strings.TrimSpace(sc.Description)
+	sc.Solution = strings.TrimSpace(sc.Solution)
 
 	return &sc, nil
 }
@@ -315,6 +322,9 @@ func (s *Scenario) Validate() error {
 	}
 	if strings.TrimSpace(s.Description) == "" {
 		errs = append(errs, errors.New("description: обязательное поле не заполнено"))
+	}
+	if strings.TrimSpace(s.Solution) == "" {
+		errs = append(errs, errors.New("solution: обязательное поле не заполнено"))
 	}
 	switch s.Grade {
 	case "", GradeJunior, GradeMiddle, GradeSenior:

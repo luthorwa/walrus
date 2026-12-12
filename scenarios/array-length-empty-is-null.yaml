@@ -1,7 +1,14 @@
 id: 6
+grade: junior
 category: sql-correctness
 title: array-length-empty-is-null
-description: "Планировщик заданий не находит пустые списки получателей"
+description: "Планировщик заданий не видит заданий с пустым списком получателей: представление walrus_30_array_empty.empty_lists возвращает меньше строк, чем ожидает проверка по пустому массиву recipients. В jobs есть строки с NULL и с пустым массивом."
+solution: |
+  Почему возникает. В таблице jobs у части строк recipients равен NULL, а у части это пустой массив. Функция array_length для пустого массива и для NULL возвращает NULL, поэтому условие array_length(recipients, 1) = 0 не истинно ни для одной строки: представление empty_lists оказывается пустым.
+
+  Как исправить. Проверьте данные запросом, который отдельно считает строки с recipients IS NULL и с recipients = ARRAY[]::int[]. Замените условие на cardinality(recipients) = 0: CREATE OR REPLACE VIEW walrus_30_array_empty.empty_lists AS SELECT id FROM walrus_30_array_empty.jobs WHERE cardinality(recipients) = 0; Затем сверьте результат с ожидаемым набором id и решите, должны ли NULL попадать в выборку.
+
+  Как не допустить. Договоритесь в модели данных, что означает NULL и что означает пустой массив, и зафиксируйте это ограничением или комментарием. Покрывайте такие выборки тестами на оба случая и не используйте array_length там, где нужна длина с учётом пустого массива.
 inject:
 - type: sql
   target: primary
@@ -25,6 +32,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Начните с содержимого jobs (где recipients IS NULL, а где пустой массив) и с определения empty_lists."
 - "Сравните array_length и cardinality для пустого массива и NULL. Не превращайте отсутствующий список в пустой без требования модели."
 - "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_30_array_empty.empty_lists AS SELECT id FROM walrus_30_array_empty.jobs WHERE cardinality(recipients)=0;"
 resolve:

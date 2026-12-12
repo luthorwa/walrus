@@ -25,7 +25,13 @@ id: 3
 grade: senior
 category: ops-incident
 title: max-connections-exhausted
-description: "Исчерпание соединений: max_connections снижен и занят"
+description: "Новые подключения к primary от роли walrus_admin падают с ошибкой remaining connection slots are reserved for roles with the SUPERUSER attribute, хотя недавно меняли max_connections. Superuser-сессии при этом подключаются."
+solution: |
+  Почему возникает. max_connections уменьшили до 25 через ALTER SYSTEM, но Patroni передаёт этот параметр в PostgreSQL командной строкой, поэтому postgresql.auto.conf не изменил действующее значение. После рестарта новое ограничение применилось, а фоновые psql-сессии заняли все слоты, доступные обычным ролям; зарезервированные superuser_reserved_connections остались только для postgres и Patroni.
+
+  Как исправить. Сначала освободите слоты: найдите нагрузку по usename и application_name в pg_stat_activity и завершите лишние сессии через pg_terminate_backend. Затем верните значение в DCS командой patronictl edit-config walrus -p max_connections=100 --force, дождитесь pending_restart = true и перезапустите primary. После рестарта убедитесь, что current_setting('max_connections') равно 100 и обычная роль снова подключается.
+
+  Как не допустить. Не используйте ALTER SYSTEM для параметров, которые Patroni задаёт через командную строку: сверяйтесь с pg_settings.source. Ограничивайте число соединений на уровне пула и приложения, настройте алерт на долю занятых слотов и проверяйте DCS-конфиг в ревью перед изменением.
 
 inject:
   # Ловушка: на Patroni-стенде этого недостаточно (см. шапку файла).

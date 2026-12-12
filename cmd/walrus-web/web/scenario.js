@@ -40,6 +40,7 @@
     active: null,
     health: { healthy: false, nodes: [] },
     revealed: new Set(),
+    solutionOpen: false,
   };
 
   const el = {
@@ -73,6 +74,10 @@
     pbHints: document.getElementById("pb-hints"),
     pbCmd: document.getElementById("pb-cmd"),
     pbCopy: document.getElementById("pb-copy"),
+    solutionPanel: document.getElementById("solution-panel"),
+    solutionCounter: document.getElementById("solution-counter"),
+    solutionBody: document.getElementById("solution-body"),
+    solutionToggle: document.getElementById("solution-toggle"),
     error: document.getElementById("scenario-error"),
     errorText: document.getElementById("scenario-error-text"),
   };
@@ -149,6 +154,7 @@
   function renderCard(card) {
     state.card = card;
     state.revealed = new Set();
+    state.solutionOpen = false;
     const meta = categoryMeta(card.category);
     const hints = card.hints || [];
     const best = card.best_time ? formatSeconds(card.best_time.seconds) : "—";
@@ -171,8 +177,28 @@
     el.pbCopy.disabled = false;
 
     renderHints();
+    renderSolution();
     renderRun();
     el.runLink.hidden = false;
+  }
+
+  // Разбор — спойлер: показываем только после явного действия, чтобы
+  // подробное решение не мешало самостоятельной диагностике.
+  function renderSolution() {
+    const solution = state.card && state.card.solution ? String(state.card.solution).trim() : "";
+    if (!solution) {
+      el.solutionPanel.hidden = true;
+      return;
+    }
+    el.solutionPanel.hidden = false;
+    el.solutionBody.innerHTML = solution
+      .split(/\n\s*\n/)
+      .map((part) => "<p>" + escapeHtml(part).replace(/\n/g, "<br>") + "</p>")
+      .join("");
+    el.solutionBody.hidden = !state.solutionOpen;
+    el.solutionToggle.setAttribute("aria-expanded", state.solutionOpen ? "true" : "false");
+    el.solutionToggle.textContent = state.solutionOpen ? "Скрыть разбор" : "Показать разбор";
+    el.solutionCounter.textContent = state.solutionOpen ? "открыт" : "скрыт";
   }
 
   function renderHints() {
@@ -340,6 +366,7 @@
     el.header.hidden = true;
     el.meta.hidden = true;
     el.grid.hidden = true;
+    if (el.solutionPanel) el.solutionPanel.hidden = true;
     el.runLink.hidden = true;
     el.error.hidden = false;
     el.errorText.textContent = message;
@@ -408,6 +435,11 @@
   });
 
   el.copyCli.addEventListener("click", copyCommand);
+
+  el.solutionToggle.addEventListener("click", () => {
+    state.solutionOpen = !state.solutionOpen;
+    renderSolution();
+  });
 
   el.pbCopy.addEventListener("click", () => {
     if (!state.card) return;

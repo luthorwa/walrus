@@ -1,7 +1,14 @@
 id: 13
+grade: middle
 category: sql-correctness
 title: composite-fk-match-simple-skips-partial-null
-description: "Составная ссылка приняла половину идентификатора"
+description: "Составная ссылка child_ref в таблице walrus_30_fk_match.child пропускает строки с половиной идентификатора: запись с region = 1 и number = NULL сохранена, хотя пары (1, NULL) в parent нет. Ожидалось, что неполная ссылка будет отклонена."
+solution: |
+  Почему возникает. Внешний ключ child_ref объявлен с режимом MATCH SIMPLE, который по умолчанию разрешает частичный NULL: если хотя бы один столбец составного ключа равен NULL, проверка ссылки не выполняется. Поэтому строка с region = 1 и number = NULL прошла, хотя соответствующей пары в parent нет.
+
+  Как исправить. Найдите смешанные NULL запросом WHERE (region IS NULL) <> (number IS NULL) и восстановите недостающие значения по источнику. Пересоздайте ограничение с MATCH FULL: ALTER TABLE walrus_30_fk_match.child DROP CONSTRAINT child_ref, ADD CONSTRAINT child_ref FOREIGN KEY (region, number) REFERENCES walrus_30_fk_match.parent(region, number) MATCH FULL; Затем убедитесь, что confmatchtype = f и convalidated = true, а вставка частичного NULL отклоняется.
+
+  Как не допустить. Для составных ключей заранее решайте, допустимы ли частичные NULL, и по умолчанию используйте MATCH FULL. Проверяйте confmatchtype в ревью схемы и добавляйте тесты на вставку строк с половиной составного идентификатора.
 inject:
 - type: sql
   target: primary

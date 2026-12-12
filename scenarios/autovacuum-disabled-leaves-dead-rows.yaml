@@ -1,7 +1,14 @@
 id: 8
+grade: junior
 category: sql-correctness
 title: autovacuum-disabled-leaves-dead-rows
-description: "После загрузки для рабочей таблицы не вернули autovacuum"
+description: "После массового UPDATE таблица walrus_30_av_off.items не освобождает место: число мёртвых строк растёт, а обычная очистка к ней не приходит. Ожидалось, что мёртвые версии перестанут накапливаться."
+solution: |
+  Почему возникает. Таблицу items создали с параметром autovacuum_enabled = false, вероятно чтобы ускорить загрузку, и не вернули настройку. После UPDATE старые версии строк остаются мёртвыми, autovacuum к таблице не приходит, и место не переиспользуется.
+
+  Как исправить. Проверьте reloptions таблицы через pg_class.reloptions или pg_options_to_table, а объём мусора — по n_dead_tup или pgstattuple. Верните штатное обслуживание командой ALTER TABLE walrus_30_av_off.items RESET (autovacuum_enabled); при необходимости сразу выполните VACUUM (ANALYZE) и убедитесь, что n_dead_tup снизился.
+
+  Как не допустить. Не отключайте autovacuum на постоянных таблицах: для загрузок используйте временные или unlogged-таблицы. Добавьте проверку reloptions в ревью миграций и мониторьте n_dead_tup и возраст транзакций, чтобы настройка не осталась забытой.
 inject:
 - type: sql
   target: primary

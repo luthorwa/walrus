@@ -13,6 +13,7 @@ func TestList_HeaderAndColumns(t *testing.T) {
 	const content = `id: 7
 title: replication-lag
 description: "Репликация отстаёт"
+solution: "Разбор сценария."
 inject:
   - type: shell
     target: primary
@@ -71,6 +72,7 @@ func TestLintCommand_ReportsOnlyWarnedScenarios(t *testing.T) {
 	write("noisy.yaml", `id: 1
 title: noisy-pgrep
 description: "Самосовпадение"
+solution: "Разбор сценария."
 inject:
   - type: shell
     target: primary
@@ -85,6 +87,7 @@ detect:
 	write("clean.yaml", `id: 2
 title: clean-scenario
 description: "Чистый"
+solution: "Разбор сценария."
 inject:
   - type: shell
     target: primary

@@ -1,7 +1,14 @@
 id: 14
+grade: middle
 category: sql-correctness
 title: creator-default-grant-missing
-description: "После смены владельца миграций новая таблица недоступна на чтение"
+description: "Новая таблица walrus_30_acl_creator.new_data при чтении от роли walrus_30_acl_creator_client выдаёт permission denied for table new_data, хотя у таблицы old_data SELECT у клиента есть. Ожидалось, что клиент читает обе таблицы."
+solution: |
+  Почему возникает. Роль walrus_30_acl_creator_maker получила право CREATE в схеме и создала new_data, но default privileges для SELECT не были настроены для этой роли. Таблицу old_data открыли явным GRANT SELECT, а новая таблица такого гранта не получила, поэтому клиент видит permission denied.
+
+  Как исправить. Проверьте ACL самой таблицы через has_table_privilege и наличие записи в pg_default_acl для роли-создателя. Выдайте доступ к уже созданной таблице: GRANT SELECT ON walrus_30_acl_creator.new_data TO walrus_30_acl_creator_client; и настройте будущие таблицы: ALTER DEFAULT PRIVILEGES FOR ROLE walrus_30_acl_creator_maker IN SCHEMA walrus_30_acl_creator GRANT SELECT ON TABLES TO walrus_30_acl_creator_client; После этого создайте проверочную таблицу и убедитесь, что клиент читает её без отдельного GRANT.
+
+  Как не допустить. Привязывайте default privileges к той роли, под которой реально работают миграции, и указывайте схему явно. Проверяйте pg_default_acl в тестах миграций и добавляйте smoke-тест, который создаёт таблицу и читает её от имени прикладной роли.
 inject:
 - type: sql
   target: primary

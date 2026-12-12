@@ -1,7 +1,14 @@
 id: 31
+grade: middle
 category: sql-correctness
 title: jsonb-expression-index-mismatch
-description: "Индекс есть, но не подходит запросу по полю JSONB"
+description: "Запросы к walrus_lab_json_index.events с фильтром payload ->> 'tenant' идут по Seq Scan: EXPLAIN показывает чтение всех 10 000 строк, хотя индекс events_tenant_json_idx валиден и готов."
+solution: |
+  Почему возникает. Индекс построен по выражению payload -> 'tenant', которое возвращает jsonb, а запросы фильтруют через payload ->> 'tenant' и получают text. PostgreSQL сопоставляет индекс с предикатом по типу результата и оператору, поэтому btree-индекс на jsonb-выражении не подходит к text-сравнению. Планировщик не видит подходящего пути доступа и выбирает последовательное сканирование.
+
+  Как исправить. Сравните вывод pg_get_indexdef для events_tenant_json_idx с выражением из EXPLAIN: у индекса один оператор извлечения, у запроса другой. Создайте индекс по тому же выражению, что и предикат: CREATE INDEX events_tenant_text_idx ON walrus_lab_json_index.events ((payload ->> 'tenant')); выполните ANALYZE и убедитесь, что EXPLAIN перестал показывать Seq Scan. После проверки удалите старый jsonb-индекс, чтобы он не тратил запись.
+
+  Как не допустить. Храните определение индекса в той же миграции, что и запросы, которые он обслуживает, и покрывайте пару тестом на план. Зафиксируйте соглашение: выборки по текстовому ключу используют ->>, а containment и GIN-индексы — ->. Периодически ищите неиспользуемые индексы через pg_stat_user_indexes.
 inject:
 - type: sql
   target: primary

@@ -1,7 +1,14 @@
 id: 56
+grade: middle
 category: sql-correctness
 title: temp-files-from-analytics-sort
-description: "Ночной отчёт проливает сортировку во временные файлы"
+description: "Ночной отчёт, который строит функция walrus_lab_temp_sort.sort_report по таблице records, сортирует 8000 строк и уходит во временные файлы: в плане EXPLAIN у узла Sort стоит Sort Space Type = Disk, и время растёт вместе с таблицей."
+solution: |
+  Почему возникает. Функция sort_report() выполняет сортировку при work_mem = 64kB. Этого хватает лишь на несколько страниц, поэтому PostgreSQL сбрасывает промежуточный результат на диск и вместо сортировки в памяти получает внешнюю сортировку с чтением и записью временных файлов.
+
+  Как исправить. Запустить EXPLAIN (ANALYZE) для того же запроса и посмотреть Sort Method и Sort Space Type у узла Sort. Поднять work_mem для конкретной функции, например ALTER FUNCTION walrus_lab_temp_sort.sort_report() SET work_mem TO '8MB', и повторить план: Sort Space Type должен стать Memory, а время — уменьшиться.
+
+  Как не допустить. Не выставлять минимальный work_mem всему кластеру ради экономии памяти, а настраивать его точечно для аналитических задач. Следить за pg_stat_database.temp_bytes и temp_files и проверять планы тяжёлых отчётов на репрезентативном объёме данных.
 inject:
 - type: sql
   target: primary

@@ -1,7 +1,14 @@
 id: 41
+grade: middle
 category: sql-correctness
 title: optimistic-update-misses-version-condition
-description: "Сохранение устаревшей формы затирает более новое изменение"
+description: "Функция walrus_30_optimistic.save по таблице docs принимает ожидаемую ревизию, но два сохранения с одной ревизией оба возвращают true, и второе молча затирает первое."
+solution: |
+  Почему возникает. Оптимистичная блокировка работает только когда UPDATE содержит и id, и ожидаемую ревизию. Здесь p_expected принимается, но в WHERE попадает только id, поэтому обе сессии находят строку и обе получают true. Ревизия растёт дважды, а последняя запись body побеждает без всякого сигнала о конфликте.
+
+  Как исправить. Добавьте в UPDATE условие revision = p_expected и сохраните RETURNING. Функция должна вернуть false, когда не обновлено ни строки: приложение по этому признаку перечитывает запись и показывает пользователю конфликт. Проверьте сценарий: первое сохранение возвращает true, повторное с той же ревизией — false.
+
+  Как не допустить. Держите одно место, где реализовано версионирование, и не дублируйте UPDATE по коду. Покройте конкурентное сохранение тестом. Трактуйте false как конфликт версий, а не как успешное сохранение.
 inject:
 - type: sql
   target: primary
@@ -38,6 +45,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Посмотрите pg_get_functiondef для walrus_30_optimistic.save и проверьте, какие столбцы попадают в WHERE."
 - "Сравните WHERE с передаваемой версией. При конфликте интерфейс должен перечитать актуальную запись, а не считать false успехом."
 - "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_30_optimistic.save(p_id int,p_expected int,p_body text) RETURNS boolean LANGUAGE sql AS $f$ WITH edited AS (UPDATE walrus_30_optimistic.docs SET revision=revision+1,body=p_body WHERE id=p_id AND revision=p_expected RETURNING 1) SELECT EXISTS(SELECT FROM edited) $f$;"
 resolve:

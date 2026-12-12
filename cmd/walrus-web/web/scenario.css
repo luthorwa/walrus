@@ -115,6 +115,38 @@ body {
   color: var(--text-muted);
 }
 
+/* ── Разбор ─────────────────────────────────────────────────────────────── */
+
+.solution-panel {
+  margin-top: 16px;
+}
+
+.solution-panel[hidden] {
+  display: none;
+}
+
+.solution-body {
+  display: grid;
+  gap: 10px;
+  max-width: 90ch;
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.solution-body[hidden] {
+  display: none;
+}
+
+.solution-body p {
+  margin: 0;
+}
+
+.solution-toggle {
+  align-self: flex-start;
+}
+
 /* ── Ошибка загрузки ────────────────────────────────────────────────────── */
 
 .scenario-error {

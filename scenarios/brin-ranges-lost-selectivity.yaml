@@ -1,7 +1,14 @@
 id: 11
+grade: middle
 category: sql-correctness
 title: brin-ranges-lost-selectivity
-description: "BRIN перестал отбрасывать диапазоны после перемешанной загрузки"
+description: "Запрос по узкому диапазону day_key в таблице walrus_30_brin_span.events читает почти всю таблицу: в плане с индексом events_day_brin в Rows Removed by Index Recheck оказываются тысячи строк. Ожидалось чтение немногих страниц."
+solution: |
+  Почему возникает. Индекс events_day_brin построен по BRIN с pages_per_range = 4, а данные загрузили в перемешанном порядке: значения day_key распределены случайно. BRIN хранит минимум и максимум по диапазону страниц, и при такой загрузке каждый диапазон покрывает почти весь набор значений, поэтому индекс отбрасывает мало блоков.
+
+  Как исправить. Сравните correlation для day_key в pg_stats и посмотрите EXPLAIN ANALYZE запроса WHERE day_key = 42: большой Rows Removed by Index Recheck подтверждает потерю избирательности. Для точечных и узких выборок постройте B-tree: CREATE INDEX events_day_btree ON walrus_30_brin_span.events(day_key); и проверьте, что план перестал читать лишние страницы. Если данные можно переупорядочить, пересоздайте таблицу и индекс BRIN по возрастанию day_key.
+
+  Как не допустить. Выбирайте BRIN только для колонок с естественной корреляцией порядка вставки и ростом значений, например для времени. Проверяйте correlation в pg_stats после загрузки, контролируйте Rows Removed by Index Recheck в планах и не используйте BRIN для случайно распределённых ключей.
 inject:
 - type: sql
   target: primary

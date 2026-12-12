@@ -27,9 +27,16 @@
 # изменить - см. scenarios/README.md, правило про Patroni.
 
 id: 72
+grade: middle
 category: ops-incident
 title: config-change-pending-restart
-description: "Конфиг изменён, но не применился: pending_restart"
+description: "После правки shared_buffers и перечитывания конфига узел работает с прежним объёмом: в pg_settings значение setting старое, а pending_restart = true. В файле при этом записано новое значение, поведение стенда не изменилось и ошибок нет."
+solution: |
+  Почему возникает. ALTER SYSTEM пишет значение в postgresql.auto.conf, а pg_reload_conf отправляет SIGHUP. Для параметра уровня postmaster, к которым относится shared_buffers, перечитывание только помечает изменение флагом pending_restart: в память новое значение попадёт лишь при старте сервера. Поэтому SHOW shared_buffers показывает старое, а файл — новое.
+
+  Как исправить. Посмотрите SELECT name, setting, pending_restart FROM pg_settings WHERE pending_restart и сравните setting с файлом. Если изменение действительно нужно, примените его штатным рестартом через Patroni и дождитесь, пока pending_restart сбросится. Если это ошибка или откат, выполните ALTER SYSTEM RESET shared_buffers и SELECT pg_reload_conf, рестарт при этом не нужен. После любого варианта проверьте, что setting и pending_restart соответствуют ожиданию.
+
+  Как не допустить. Разделяйте «конфиг перечитан» и «конфиг применён»: в чек-листе изменений параметров проверяйте pending_restart и контекст параметра из pg_settings. Плановые рестарты проводите через patronictl с переключением ролей, а изменения параметров — через DCS или конфиг-менеджмент, чтобы файл и память не расходились незаметно.
 
 inject:
   - type: shell

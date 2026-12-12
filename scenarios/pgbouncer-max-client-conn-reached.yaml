@@ -11,9 +11,16 @@
 # лимит PgBouncer. Admin console в этот лимит не входит и остаётся доступной.
 
 id: 67
+grade: middle
 category: connection-pooling
 title: pgbouncer-max-client-conn-reached
-description: "PgBouncer: исчерпан max_client_conn, новые клиенты получают отказ"
+description: "Новые подключения к PgBouncer на порту 6432 к базе postgres отклоняются с FATAL: no more connections allowed (max_client_conn), хотя admin console по ключу -d pgbouncer открывается и прямые запросы в PostgreSQL проходят."
+solution: |
+  Почему возникает. max_client_conn ограничивает число клиентских сокетов, которые принимает сам PgBouncer, и его уменьшили до 5. Когда все слоты заняты, следующее подключение получает FATAL ещё на уровне прокси, до backend-пула и PostgreSQL, поэтому сообщение говорит про max_client_conn, а не про слоты сервера.
+
+  Как исправить. В admin console (psql -d pgbouncer) проверьте SHOW CONFIG по max_client_conn и SHOW CLIENTS, чтобы увидеть, кто занимает слоты. Снимите лишние клиентские процессы, верните max_client_conn = 200 в pgbouncer.ini, восстановите владельца и права файла, сделайте RELOAD и проверьте обычное подключение к базе postgres.
+
+  Как не допустить. Держите max_client_conn заметно выше пикового числа клиентов и согласуйте его с default_pool_size и лимитами PostgreSQL. Добавьте мониторинг SHOW STATS и SHOW POOLS на приближение к лимиту и помните, что admin console в max_client_conn не входит — это аварийный путь доступа.
 
 inject:
   - type: shell

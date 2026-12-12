@@ -1,7 +1,14 @@
 id: 47
+grade: middle
 category: sql-correctness
 title: pinned-function-search-path-wrong
-description: "Функция начинает читать справочник из старой схемы"
+description: "Функция walrus_lab_func_path.get_value() возвращает legacy вместо current из актуальной таблицы walrus_lab_func_path.settings, хотя search_path вызывающей сессии не менялся. Обе таблицы settings существуют: одна в рабочей схеме, другая в walrus_lab_func_path_old."
+solution: |
+  Почему возникает. У функции get_value() закреплён собственный search_path: SET search_path TO pg_catalog, walrus_lab_func_path_old, pg_temp. Этот список перекрывает search_path сессии, поэтому неквалифицированное имя settings разрешается в старую схему, и функция читает её таблицу вместо актуальной.
+
+  Как исправить. Посмотреть pg_proc.proconfig для функции и убедиться, что там указана старая схема. Исправить привязку через ALTER FUNCTION walrus_lab_func_path.get_value() SET search_path TO pg_catalog, walrus_lab_func_path, pg_temp либо убрать SET и квалифицировать таблицу в теле функции. После изменения вызвать функцию и сравнить результат с walrus_lab_func_path.settings.
+
+  Как не допустить. В функциях с закреплённым search_path и в SECURITY DEFINER всегда квалифицировать имена таблиц. Перечислять в search_path только pg_catalog, рабочую схему и pg_temp, а расхождение proconfig с ожидаемым ловить в ревью миграций и тестом на эталонную таблицу.
 inject:
 - type: sql
   target: primary

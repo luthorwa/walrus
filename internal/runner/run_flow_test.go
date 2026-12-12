@@ -22,6 +22,7 @@ import (
 const flowScenario = `id: 1
 title: demo
 description: "Демо-сценарий"
+solution: "Демонстрационный разбор."
 category: testing
 inject:
   - type: shell
@@ -148,8 +149,13 @@ func TestRun_DetectsHintAndGiveUp(t *testing.T) {
 		"обнаружена проблема",
 		"[1] первая подсказка",
 		"Решение:",
+		"Разбор:",
+		"Демонстрационный разбор.",
 		"gave_up",
 	)
+	if strings.Contains(out.String(), "debug:") {
+		t.Errorf("в обычном выводе не должно быть debug-сообщений:\n%s", out.String())
+	}
 	steps := fa.recordedSteps()
 	if len(steps) != 2 {
 		t.Fatalf("ожидались inject+resolve, получено шагов %d: %+v", len(steps), steps)
@@ -255,6 +261,8 @@ func TestRun_ActiveSessionGiveUp(t *testing.T) {
 
 	wantContains(t, out.String(),
 		"Решение:",
+		"Разбор:",
+		"Демонстрационный разбор.",
 		"Стенд восстановлен, сессия закрыта как gave_up",
 	)
 	steps := fa.recordedSteps()

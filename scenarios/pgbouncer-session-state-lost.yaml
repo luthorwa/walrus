@@ -14,9 +14,16 @@
 # grabber, который занимает освободившееся соединение.
 
 id: 68
+grade: middle
 category: connection-pooling
 title: pgbouncer-session-state-lost
-description: "Transaction pooling: SET из одной транзакции не виден в следующей"
+description: "В transaction pooling приложение через PgBouncer выставило walrus.tenant и прочитало представление walrus_pgb_tenant_view, но получило 0 строк, хотя в таблице walrus_pgb_tenant_data есть строка tenant-a. Результат записан в walrus_pgb_session_events: у пробы tenant-a observed_rows = 0."
+solution: |
+  Почему возникает. PgBouncer в pool_mode=transaction возвращает серверное соединение в пул после каждой транзакции, поэтому клиентская сессия не привязана к одному backend. SET walrus.tenant без LOCAL меняет состояние серверной сессии, а следующая транзакция после паузы досталась другому backend, где настройки нет, и представление отфильтровало все строки.
+
+  Как исправить. Сравните pg_backend_pid() до и после паузы и посмотрите walrus_pgb_session_events: worker записал observed_rows = 0. Уберите зависимость от сессионного состояния: ставьте SET LOCAL внутри той же транзакции, где идёт запрос, либо передавайте tenant параметром в представление или запрос. Если workflow действительно требует сессионного состояния, переключите его на session pooling.
+
+  Как не допустить. Зафиксируйте в гайде по работе с пулом, что transaction pooling запрещает рассчитывать на SET, TEMP TABLE и PREPARE между транзакциями. В тестах приложения прогоняйте сценарий с конкурирующими клиентами, а не одним соединением, иначе ошибка маскируется переиспользованием того же backend.
 
 inject:
   - type: shell

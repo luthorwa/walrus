@@ -1,7 +1,14 @@
 id: 16
+grade: middle
 category: sql-correctness
 title: deferred-fk-required-for-out-of-order-import
-description: "Загрузка дочерних строк раньше родительских падает в одной транзакции"
+description: "Импорт в схему walrus_30_fk_order прерывается ошибкой внешнего ключа child_ref на вставке в child, хотя строки parent загружаются в той же транзакции."
+solution: |
+  Почему возникает. Внешний ключ child_ref создан как обычный, проверяемый сразу после каждой вставки. Импортёр вставляет дочерние строки раньше родительских в одной транзакции и не выполняет SET CONSTRAINTS, поэтому первая же вставка в child нарушает ссылку. Ошибка не связана с данными: порядок строк корректен, не хватает отложенной проверки ограничения.
+
+  Как исправить. Убедитесь, что ограничение существует и не является отложенным: SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE conrelid = 'walrus_30_fk_order.child'::regclass AND conname = 'child_ref'. Переведите его в режим DEFERRABLE INITIALLY DEFERRED командой ALTER TABLE walrus_30_fk_order.child ALTER CONSTRAINT child_ref DEFERRABLE INITIALLY DEFERRED. Проверка тогда выполняется при COMMIT, и импорт в любом порядке проходит. Повторите загрузку и убедитесь, что транзакция фиксируется без ошибки внешнего ключа.
+
+  Как не допустить. Для импортов с произвольным порядком таблиц заранее делайте межтабличные ключи отложенными либо загружайте данные в порядке зависимостей. Добавьте в тесты импорт с обратным порядком строк и проверку condeferrable и condeferred в миграции. Помните, что отложенная проверка переносит ошибку на COMMIT и требует, чтобы вся загрузка шла одной транзакцией.
 inject:
 - type: sql
   target: primary

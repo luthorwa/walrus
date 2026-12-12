@@ -1,7 +1,14 @@
 id: 28
+grade: middle
 category: sql-correctness
 title: index-only-scan-lacks-covered-column
-description: "После изменения запроса чтение стало ходить в heap"
+description: "Выборка state из walrus_30_cover.orders по lookup_id=42 снова читает таблицу: в плане EXPLAIN (ANALYZE) у узла Index Only Scan появился ненулевой Heap Fetches, и чтение идёт в таблицу за каждой строкой. Ожидалось, что выборка обойдётся без обращений к таблице."
+solution: |
+  Почему возникает. Индекс orders_lookup_idx построен только по lookup_id. Index Only Scan возможен, когда индекс отдаёт все нужные столбцы, а для state приходится идти в heap. Чем больше строк, тем дороже; Heap Fetches в EXPLAIN показывает, сколько раз это произошло. Кроме того, даже покрывающий индекс требует актуальной карты видимости, иначе Heap Fetches не обнулятся.
+
+  Как исправить. Снимите EXPLAIN (ANALYZE, BUFFERS) для SELECT state FROM walrus_30_cover.orders WHERE lookup_id = 42 и проверьте узел Index Only Scan, столбец Heap Fetches. Создайте индекс с включённым столбцом: CREATE INDEX CONCURRENTLY orders_lookup_cover_idx ON walrus_30_cover.orders (lookup_id) INCLUDE (state). После VACUUM таблицы повторите EXPLAIN: Heap Fetches должен стать нулевым, а старый индекс можно удалить, если он больше не нужен.
+
+  Как не допустить. Проектируйте покрывающие индексы под реальные запросы и пересматривайте их при изменении списка выбираемых столбцов. Следите за Heap Fetches и долей Index Only Scan в мониторинге планов. Не забывайте про VACUUM: без свежей карты видимости покрывающий индекс не даёт полного выигрыша.
 inject:
 - type: sql
   target: primary

@@ -15,9 +15,16 @@
 # Детали - в scenarios/NOTES.md.
 
 id: 4
+grade: middle
 category: ops-incident
 title: orphaned-replication-slot
-description: "Забытый слот репликации: неактивный слот удерживает WAL"
+description: "На primary в pg_replication_slots есть физический слот orphaned_slot_demo со значением active = false, и сегменты WAL после restart_lsn не освобождаются. На простаивающем стенде размер pg_wal может не расти, но разница pg_current_wal_lsn() и restart_lsn увеличивается."
+solution: |
+  Почему возникает. Реплику или потребителя WAL удалили, а слот orphaned_slot_demo на primary остался. Слот неактивен, но PostgreSQL обязан хранить все сегменты WAL начиная с restart_lsn, поэтому переработка старых файлов останавливается и каталог pg_wal растёт.
+
+  Как исправить. Проверьте pg_replication_slots: у слота active = false и старый restart_lsn, а pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) показывает, сколько WAL удерживается. Убедитесь, что к слоту действительно никто не подключён, и удалите его командой SELECT pg_drop_replication_slot('orphaned_slot_demo'); затем проконтролируйте, что слот исчез и место в pg_wal освобождается.
+
+  Как не допустить. Удаляйте слот вместе с репликой и добавьте в процедуру вывода узла из эксплуатации шаг проверки pg_replication_slots. Настройте мониторинг неактивных слотов и объёма pg_wal, чтобы забытый слот не приводил к заполнению диска.
 
 inject:
   # Идемпотентно: повторный запуск после прерванной сессии не падает на

@@ -1,7 +1,14 @@
 id: 5
+grade: junior
 category: sql-correctness
 title: api-view-missing-new-column
-description: "Добавленный столбец не появился в API-представлении"
+description: "После миграции таблицы items представление walrus_lab_view_cols.api_items продолжает отдавать старый набор полей: в ответе нет столбца category, хотя в таблице items он уже есть."
+solution: |
+  Почему возникает. Представление api_items было создано через SELECT *, и PostgreSQL запомнил список столбцов на момент создания. Последующий ALTER TABLE добавил category только в items; представление не пересоздавалось и продолжает возвращать id и name.
+
+  Как исправить. Сравните pg_attribute для items и api_items и пересоздайте представление, сохранив прежние столбцы на своих местах: CREATE OR REPLACE VIEW walrus_lab_view_cols.api_items AS SELECT id, name, category FROM walrus_lab_view_cols.items; После этого проверьте, что запрос к представлению возвращает category и не сломал порядок колонок для клиентов.
+
+  Как не допустить. Не полагайтесь на SELECT * в определениях представлений и API-контрактах: перечисляйте столбцы явно. Добавляйте изменение представления в ту же миграцию, что и изменение таблицы, и проверяйте контракт автотестом, который сверяет набор колонок.
 inject:
 - type: sql
   target: primary

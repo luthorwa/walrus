@@ -12,9 +12,16 @@
 # Поэтому сценарий явно выставляет reserve_pool_size=0.
 
 id: 66
+grade: middle
 category: connection-pooling
 title: pgbouncer-pool-exhausted
-description: "Пул PgBouncer исчерпан: клиенты ждут серверное соединение"
+description: "Через PgBouncer на порту 6432 новые запросы к базе postgres от пользователя walrus_admin встают в очередь и падают по query_wait_timeout. При этом серверные соединения пула в transaction pooling заняты четырьмя клиентами."
+solution: |
+  Почему возникает. Размер серверного пула задаёт default_pool_size на пару user/database, и здесь его уменьшили до 2, а reserve_pool_size выключили. Четыре клиента заняли оба серверных соединения долгими запросами, остальные встали в очередь ожидания и через query_wait_timeout получили ошибку пула, не дойдя до PostgreSQL.
+
+  Как исправить. Откройте admin console (psql -d pgbouncer) и посмотрите SHOW POOLS: cl_active, cl_waiting и sv_active для строки postgres/walrus_admin. Найдите держателей через SHOW CLIENTS и pg_stat_activity на primary по application_name и тексту запроса, снимите лишнюю нагрузку. Верните default_pool_size = 20 и reserve_pool_size = 5 в pgbouncer.ini, восстановите владельца и права файла, сделайте RELOAD и убедитесь, что cl_waiting вернулся к нулю.
+
+  Как не допустить. Считайте размер пула от числа одновременных запросов и лимитов PostgreSQL, а не от числа клиентов: transaction pooling позволяет держать много клиентов на малом пуле. Настройте алерты на cl_waiting больше нуля и на рост ошибок query_wait_timeout, а изменения pgbouncer.ini проводите через конфиг-менеджмент, чтобы они не терялись при рестарте контейнера.
 
 inject:
   - type: shell

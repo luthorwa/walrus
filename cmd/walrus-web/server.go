@@ -116,7 +116,8 @@ type catalogDTO struct {
 
 type cardDTO struct {
 	scenarioDTO
-	Hints []string `json:"hints"`
+	Hints    []string `json:"hints"`
+	Solution string   `json:"solution"`
 }
 
 // handleCatalog отдаёт каталог сценариев по короткому адресу. Страница лежит
@@ -203,7 +204,7 @@ func (s *server) handleScenario(w http.ResponseWriter, r *http.Request) {
 	if hints == nil {
 		hints = []string{}
 	}
-	writeJSON(w, http.StatusOK, cardDTO{scenarioDTO: dto, Hints: hints})
+	writeJSON(w, http.StatusOK, cardDTO{scenarioDTO: dto, Hints: hints, Solution: sc.Solution})
 }
 
 func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {

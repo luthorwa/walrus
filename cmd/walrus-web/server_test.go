@@ -19,6 +19,7 @@ const scenarioOne = `id: 1
 title: replication-lag
 grade: junior
 description: "Репликация отстаёт"
+solution: "Разбор сценария."
 category: ops-incident
 inject:
   - type: shell
@@ -38,6 +39,7 @@ hints:
 const scenarioTwo = `id: 2
 title: wrong-join
 description: "JOIN теряет строки"
+solution: "Разбор сценария."
 category: sql-correctness
 inject:
   - type: shell
@@ -170,6 +172,9 @@ func TestScenarioDetailAPI_Hints(t *testing.T) {
 	}
 	if card.Hints[0] != "первая подсказка" {
 		t.Fatalf("подсказки не совпадают: %v", card.Hints)
+	}
+	if card.Solution != "Разбор сценария." {
+		t.Fatalf("solution = %q", card.Solution)
 	}
 
 	// По title тоже можно открыть карточку.

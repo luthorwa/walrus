@@ -16,7 +16,13 @@ id: 2
 grade: middle
 category: ops-incident
 title: lock-contention
-description: "Зависшие транзакции: блокировка строки в walrus_lock_demo"
+description: "Один UPDATE строки id = 1 в таблице walrus_lock_demo на primary висит без ответа, а у второй сессии в pg_stat_activity виден wait_event_type = Lock. Ожидаемая транзакция не завершается, хотя таблица небольшая."
+solution: |
+  Почему возникает. На primary остались две долгоживущие сессии: одна выполнила UPDATE строки id = 1 в walrus_lock_demo и держит транзакцию открытой, вторая пытается обновить ту же строку и ждёт transactionid-блокировку. В pg_locks у ожидающей сессии granted = false, а wait_event_type = Lock показывает, что запрос не выполняется, а стоит в очереди.
+
+  Как исправить. Найдите держателя через pg_blocking_pids(pid) и pg_stat_activity, затем завершите его командой SELECT pg_terminate_backend(pid); после этого ожидающий UPDATE продолжится. Не забудьте завершить и вторую демонстрационную сессию, иначе она останется спать с открытой транзакцией. Проверьте, что в pg_locks больше нет строк с granted = false.
+
+  Как не допустить. Ограничивайте время жизни транзакций на уровне приложения и ставьте lock_timeout или statement_timeout для фоновых задач. Мониторьте pg_locks и pg_stat_activity по wait_event_type = Lock и включите в runbook порядок поиска держателя через pg_blocking_pids.
 
 inject:
   # В seed-данных стенда таблиц нет, поэтому готовим свою.

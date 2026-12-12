@@ -1,7 +1,14 @@
 id: 46
+grade: senior
 category: sql-correctness
 title: partitioned-index-left-invalid
-description: "Сборка секционного индекса остановилась до подключения всех частей"
+description: "После создания индекса events_code_idx на секционированной таблице walrus_lab_part_index.events запросы по code к events идут последовательным сканом, хотя индекс в каталоге есть."
+solution: |
+  Почему возникает. Индекс на секционированной таблице строили по частям: сначала объявили индекс на родителе через CREATE INDEX ... ON ONLY, затем создали индексы на каждой секции, но ATTACH PARTITION выполнили только для events_a. Пока хотя бы одна секция не подключена к родительскому индексу, он остаётся недействительным, и планировщик не использует его для запросов через events.
+
+  Как исправить. Проверить pg_index.indisvalid для events_code_idx и список подключённых индексов в pg_inherits, убедиться, что events_b_code_idx построен по тому же столбцу code. Затем выполнить ALTER INDEX walrus_lab_part_index.events_code_idx ATTACH PARTITION walrus_lab_part_index.events_b_code_idx и повторно проверить, что indisvalid стал true, а план запроса по events использует индекс.
+
+  Как не допустить. Строить индекс сразу на родителе обычным CREATE INDEX, тогда PostgreSQL сам создаст и подключит индексы всех секций, либо автоматизировать ATTACH для каждой секции в одной миграции. Добавить в релизный чек-лист проверку indisvalid и pg_inherits, а в мониторинг — недействительные индексы.
 inject:
 - type: sql
   target: primary

@@ -1,7 +1,14 @@
 id: 17
+grade: middle
 category: sql-correctness
 title: detached-partition-hidden-from-parent
-description: "После обслуживания секция осталась отдельной таблицей"
+description: "Таблица walrus_30_detached.events_feb с февральским событием не видна из родительской walrus_30_detached.events: count(*) по родителю возвращает 1, хотя в events_feb лежит вторая строка. Ожидалось, что отчёт по родителю включит февраль."
+solution: |
+  Почему возникает. При обслуживании events_feb отцепили от events через DETACH PARTITION и не присоединили обратно, либо создали её отдельно через LIKE вместо PARTITION OF. Строки остаются в таблице, но pg_inherits не содержит связи, поэтому сканирование родителя её пропускает. CHECK на event_month может уже совпадать с нужным диапазоном, что маскирует проблему.
+
+  Как исправить. Проверьте связь через SELECT * FROM pg_inherits WHERE inhrelid = 'walrus_30_detached.events_feb'::regclass, а границы — по CHECK-ограничению event_month. Убедитесь, что данные не пересекаются с существующей секцией января, и присоедините таблицу без копирования: ALTER TABLE walrus_30_detached.events ATTACH PARTITION walrus_30_detached.events_feb FOR VALUES FROM (2) TO (3). ATTACH проверит ограничение и при необходимости просканирует таблицу, поэтому на большом объёме берите блокировку осознанно. После этого SELECT count(*) по events должен включить февральскую строку.
+
+  Как не допустить. Восстанавливайте секцию сразу в той же миграции, где её отцепляли, и не оставляйте DETACH без последующего ATTACH или DROP. Добавьте проверку, что каждая таблица с суффиксом месяца присутствует в pg_inherits. В тестах сверяйте количество строк родителя с суммой по секциям.
 inject:
 - type: sql
   target: primary

@@ -27,7 +27,13 @@ id: 1
 grade: junior
 category: ops-incident
 title: replication-lag
-description: "Репликация зависла: walreceiver остановлен на реплике"
+description: "На primary в pg_stat_replication для одной из реплик соединение остаётся streaming, но reply_time замирает и replay_lag растёт, хотя узел replica отвечает. Поток WAL не прерывался, ошибок в логах нет."
+solution: |
+  Почему возникает. Процесс walreceiver на реплике был остановлен сигналом SIGSTOP, поэтому он перестал читать поток WAL и отправлять feedback. TCP-соединение при этом не рвётся, walsender на primary по-прежнему видит state = streaming, но reply_time замирает, а replay_lag растёт.
+
+  Как исправить. Найдите остановленный процесс на реплике: ps aux покажет walreceiver в состоянии T. Продолжите его командой kill -CONT с нужным pid или pkill -CONT -u postgres -f '[w]alreceiver'. После этого проверьте на primary, что reply_time снова обновляется и лаг уходит в ноль.
+
+  Как не допустить. Настройте алерт на замерший reply_time и рост replay_lag, а не только на state. Ограничьте ручные kill и отладку через SIGSTOP на production, добавьте проверку в runbook и автоматический мониторинг задержки репликации.
 
 inject:
   - type: shell

@@ -18,9 +18,16 @@
 #     Если нужен именно reset клиента, это client_idle_timeout, другое свойство.
 
 id: 70
+grade: middle
 category: connection-pooling
 title: pgbouncer-server-idle-timeout-drops-connection
-description: "PgBouncer закрывает простаивающее соединение: session state теряется"
+description: "В transaction pooling запрос к временной таблице после пятисекундной паузы падает с ошибкой relation ... does not exist, хотя CREATE TEMP TABLE прошёл в той же клиентской сессии."
+solution: |
+  Почему возникает. В transaction pooling PgBouncer держит серверные соединения в пуле и закрывает те, что простаивают дольше server_idle_timeout; здесь таймаут снизили до 2 секунд. TEMP TABLE живёт в рамках серверной сессии, поэтому после паузы клиент прозрачно получил другое соединение, где этой таблицы нет. Обрыва TCP клиент при этом не видит, только ошибку relation does not exist.
+
+  Как исправить. Проверьте SHOW CONFIG по server_idle_timeout и pool_mode, а также лог PgBouncer с сообщением closing because: server idle timeout. Сравните pg_backend_pid() до и после паузы — они разные. Верните server_idle_timeout = 60 в pgbouncer.ini, восстановите владельца и права, сделайте RELOAD; приложение перепишите так, чтобы не держать TEMP TABLE, PREPARE и SET без LOCAL между транзакциями, либо переведите этот workflow на session pooling.
+
+  Как не допустить. Для transaction pooling зафиксируйте правило: никакого session-scoped состояния между транзакциями, временные данные — в реальных таблицах или в одной транзакции. Согласуйте server_idle_timeout и client_idle_timeout с профилем нагрузки и проверяйте приложение тестом с паузой длиннее таймаута.
 
 inject:
   - type: shell

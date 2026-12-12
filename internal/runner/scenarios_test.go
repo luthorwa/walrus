@@ -13,6 +13,7 @@ import (
 const flowScenarioTwo = `id: 2
 title: second-demo
 description: "Второй демо-сценарий"
+solution: "Демонстрационный разбор."
 inject:
   - type: shell
     target: primary

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -108,7 +109,7 @@ func Run(ctx context.Context, opts Options, ref string) error {
 	errOut := opts.ErrOut
 
 	ui := newProgressUI(out, opts.TTY || isTerminalWriter(out))
-	debugOut := ui.LogWriter(errOut)
+	debugOut := debugOutput(ui, errOut)
 
 	adapter := opts.Adapter
 	if adapter == nil {
@@ -296,9 +297,10 @@ func solveLoop(ctx context.Context, eng *engine.Engine, sc *scenario.Scenario,
 	}
 }
 
-// printSolution показывает всё, что было скрыто до сдачи: подсказки и шаги
-// resolve. resolve-команды полезны как разбор: для большинства сценариев это
-// и есть лечение (снять SIGSTOP, удалить слот, terminate backend и т.п.).
+// printSolution показывает всё, что было скрыто до сдачи: подсказки,
+// подробный разбор и шаги resolve. resolve-команды полезны как разбор:
+// для большинства сценариев это и есть лечение (снять SIGSTOP, удалить
+// слот, terminate backend и т.п.).
 func printSolution(out io.Writer, sc *scenario.Scenario) {
 	fmt.Fprintln(out, "\nРешение:")
 	if len(sc.Hints) == 0 {
@@ -307,6 +309,19 @@ func printSolution(out io.Writer, sc *scenario.Scenario) {
 		fmt.Fprintln(out, "  Подсказки:")
 		for i, hint := range sc.Hints {
 			fmt.Fprintf(out, "  %d. %s\n", i+1, hint)
+		}
+	}
+
+	if solution := strings.TrimSpace(sc.Solution); solution != "" {
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, "  Разбор:")
+		for i, paragraph := range strings.Split(solution, "\n\n") {
+			if i > 0 {
+				fmt.Fprintln(out)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(paragraph), "\n") {
+				fmt.Fprintf(out, "    %s\n", strings.TrimSpace(line))
+			}
 		}
 	}
 
@@ -448,6 +463,16 @@ func handleActiveSession(p *Prompter, out io.Writer, active *store.Session) (act
 			fmt.Fprintln(out, "Неизвестный выбор. Введите continue, reset или giveup.")
 		}
 	}
+}
+
+// debugOutput скрывает отладочные сообщения движка и Docker-адаптера по
+// умолчанию: в терминале и вебе пользователь должен видеть только диалог
+// сценария. Включается явно через WALRUS_DEBUG=1 для разбора проблем.
+func debugOutput(ui *progressUI, errOut io.Writer) io.Writer {
+	if strings.TrimSpace(os.Getenv("WALRUS_DEBUG")) == "" {
+		return io.Discard
+	}
+	return ui.LogWriter(errOut)
 }
 
 // debugLogger - engine.Logger поверх stderr (или веб-потока).

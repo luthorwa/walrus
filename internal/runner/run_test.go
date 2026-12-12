@@ -137,7 +137,8 @@ func TestReportFinishError(t *testing.T) {
 
 func TestPrintSolution(t *testing.T) {
 	sc := &scenario.Scenario{
-		Hints: []string{"первая подсказка", "вторая подсказка"},
+		Hints:    []string{"первая подсказка", "вторая подсказка"},
+		Solution: "Почему возникает. Демонстрационная причина.\n\nКак исправить. Демонстрационное решение.",
 		Resolve: []scenario.Step{{
 			Type:   "sql",
 			Target: "primary",
@@ -153,6 +154,9 @@ func TestPrintSolution(t *testing.T) {
 		"Подсказки:",
 		"1. первая подсказка",
 		"2. вторая подсказка",
+		"Разбор:",
+		"Почему возникает. Демонстрационная причина.",
+		"Как исправить. Демонстрационное решение.",
 		"Команды восстановления",
 		"sql -> primary",
 		"pg_drop_replication_slot('orphaned_slot_demo')",

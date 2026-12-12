@@ -1,7 +1,14 @@
 id: 59
+grade: middle
 category: sql-correctness
 title: unique-null-key-allows-second-global-default
-description: "Две глобальные настройки проходят уникальный ключ с NULL"
+description: "В таблице walrus_30_null_unique.settings появились две глобальные настройки с tenant_id IS NULL и ключом color: ограничение settings_key пропускает дубль, хотя глобальная настройка должна быть одна. Строка tenant 42 при этом одна."
+solution: |
+  Почему возникает. В UNIQUE-ограничении NULL не равен NULL, поэтому строки с tenant_id IS NULL и одинаковым key не конфликтуют. Ограничение settings_key(tenant_id, key) пропускает вторую «глобальную» настройку, хотя по смыслу она должна быть единственной.
+
+  Как исправить. Найти дубли группировкой по tenant_id и key. Удалить синтетическую строку id 2, оставив настройку id 1 глобальной, и пересоздать ограничение с NULLS NOT DISTINCT: UNIQUE NULLS NOT DISTINCT (tenant_id, key). Затем повторить вставку дубля и убедиться, что она отклоняется.
+
+  Как не допустить. Там, где NULL — значимое значение, например «глобальная настройка», сразу применять UNIQUE NULLS NOT DISTINCT либо делать колонку NOT NULL с отдельным признаком области. Проверять такие ограничения тестами на NULL-значения.
 inject:
 - type: sql
   target: primary

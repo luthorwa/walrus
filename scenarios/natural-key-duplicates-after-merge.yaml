@@ -1,7 +1,14 @@
 id: 38
+grade: middle
 category: sql-correctness
 title: natural-key-duplicates-after-merge
-description: "Слияние источников породило дубликаты внешнего номера заказа"
+description: "В walrus_lab_dup_key.orders после слияния двух выгрузок лежат две строки с external_ref EXT-1 при разных id, хотя по внешнему номеру ожидается один заказ."
+solution: |
+  Почему возникает. При слиянии источников локальные id оставались уникальными, а внешний номер заказа — нет. Схема полагалась на external_ref как на натуральный ключ, но UNIQUE для него не создали или создали без проверки данных. Дубликаты всплывают позже, когда по номеру ожидают одну строку.
+
+  Как исправить. Найдите повторы запросом SELECT external_ref, count(*) FROM orders GROUP BY external_ref HAVING count(*) > 1. Определите правило слияния: в этой выгрузке строки равнозначны, поэтому оставляют меньший id. В одной транзакции возьмите LOCK TABLE в ACCESS EXCLUSIVE, удалите лишние строки и добавьте UNIQUE (external_ref). Проверьте, что повторная вставка EXT-1 теперь отклоняется.
+
+  Как не допустить. Создавайте ограничение натурального ключа в той же миграции, что и таблицу. При мердже источников дедуплицируйте данные до вставки или используйте INSERT ... ON CONFLICT с явным правилом. Добавьте тест на повтор внешнего номера.
 inject:
 - type: sql
   target: primary
@@ -27,6 +34,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Посмотрите, есть ли в pg_constraint ограничение уникальности по external_ref."
 - "Найдите повторяющиеся external_ref. В учебной выгрузке строки равнозначны; оставьте меньший локальный ID и установите UNIQUE (external_ref)."
 - "Проверочный ремонт: BEGIN; LOCK TABLE walrus_lab_dup_key.orders IN ACCESS EXCLUSIVE MODE; DELETE FROM walrus_lab_dup_key.orders a USING walrus_lab_dup_key.orders b WHERE a.external_ref = b.external_ref AND a.id > b.id; ALTER TABLE walrus_lab_dup_key.orders ADD CONSTRAINT orders_external_ref_uk UNIQUE (external_ref); COMMIT;"
 resolve:

@@ -1,7 +1,14 @@
 id: 18
+grade: middle
 category: sql-correctness
 title: domain-constraint-rejects-new-delivery-state
-description: "Справочник состояний домена не учитывает новый статус приложения"
+description: "Смена статуса доставки на returned в таблице walrus_30_domain_check.deliveries отклоняется с check_violation, хотя остальные статусы сохраняются."
+solution: |
+  Почему возникает. Статус хранится не в text, а в домене delivery_state, у которого CHECK перечисляет допустимые значения. Новый статус returned добавили в код приложения, но список в ограничении delivery_state_allowed не обновили. Ошибка возникает при любом приведении к домену, даже без записи в таблицу.
+
+  Как исправить. Подтвердите тип и источник ограничения: SELECT atttypid::regtype FROM pg_attribute WHERE attrelid = 'walrus_30_domain_check.deliveries'::regclass AND attname = 'state', затем найдите ограничение в pg_constraint по contypid домена. В одной транзакции удалите старое ограничение через ALTER DOMAIN walrus_30_domain_check.delivery_state DROP CONSTRAINT delivery_state_allowed и добавьте новое с расширенным списком: CHECK (VALUE IN ('queued','sent','returned')). Проверьте приведение cast('returned' AS walrus_30_domain_check.delivery_state) и вставку тестовой строки.
+
+  Как не допустить. Храните перечень статусов в одном месте и меняйте домен той же миграцией, что и код, который вводит новое значение. Добавьте в CI тест на приведение каждого статуса из справочника приложения к домену. Перед выкаткой проверяйте, что новые значения не нарушают существующие строки.
 inject:
 - type: sql
   target: primary

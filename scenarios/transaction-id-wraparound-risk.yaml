@@ -32,9 +32,16 @@
 # пропорционально.
 
 id: 73
+grade: senior
 category: ops-incident
 title: transaction-id-wraparound-risk
-description: "Риск transaction ID wraparound: autovacuum выключен, xid растут"
+description: "При небольшой нагрузке age(datfrozenxid) в текущей базе быстро растёт, и в логах появляются предупреждения о приближении wraparound. Узел здоров, ошибок приложения нет."
+solution: |
+  Почему возникает. Каждая транзакция увеличивает счётчик xid, а снижает age(datfrozenxid) только заморозка строк, которую делает autovacuum. Autovacuum выключили, поэтому старые версии не морозятся, счётчик растёт без видимых симптомов, и в какой-то момент PostgreSQL либо останавливает запись на защите от wraparound, либо уходит в аварийную заморозку с недоступностью.
+
+  Как исправить. Снимите age(datfrozenxid) по текущей базе и сравните с baseline, проверьте autovacuum в pg_settings и найдите источник нагрузки в pg_stat_activity. Верните autovacuum: ALTER SYSTEM RESET autovacuum и SELECT pg_reload_conf, контекст sighup, рестарт не нужен. Остановите лишнюю нагрузку, затем выполните VACUUM (FREEZE) на primary и убедитесь, что age(datfrozenxid) пошёл вниз.
+
+  Как не допустить. Держите autovacuum включённым на всех узлах и не отключайте его «временно» без тикета с датой возврата. Мониторьте age(datfrozenxid) и долю до порога wraparound с алертами задолго до критических значений, а на больших таблицах настраивайте autovacuum так, чтобы заморозка успевала за темпом нагрузки.
 
 inject:
   - type: shell

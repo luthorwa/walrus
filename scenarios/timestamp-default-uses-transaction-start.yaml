@@ -1,7 +1,14 @@
 id: 57
+grade: middle
 category: sql-correctness
 title: timestamp-default-uses-transaction-start
-description: "Время события совпадает с началом транзакции, а не со временем записи"
+description: "Все события, вставленные одной транзакцией в walrus_lab_stamp.events, получают одинаковый event_time, хотя по журналу момент записи у них разный. Колонка event_time заполняется умолчанием."
+solution: |
+  Почему возникает. now() возвращает время начала текущей транзакции, а не момент вычисления выражения. Если несколько строк вставляются одной транзакцией, DEFAULT now() подставляет им одно и то же значение, и event_time перестаёт отражать фактический момент записи.
+
+  Как исправить. Сравнить now(), statement_timestamp() и clock_timestamp() на одной транзакции и выбрать функцию по смыслу колонки. Заменить умолчание: ALTER TABLE walrus_lab_stamp.events ALTER COLUMN event_time SET DEFAULT clock_timestamp(). Затем вставить несколько строк одной транзакцией и проверить, что значения различаются.
+
+  Как не допустить. Явно описывать в схеме, какое время хранит колонка, и не использовать now() там, где нужен момент каждой вставки. Добавить тест на вставку нескольких строк одной транзакцией, чтобы подмена функции не прошла незамеченной.
 inject:
 - type: sql
   target: primary
@@ -24,6 +31,7 @@ detect:
   poll_interval: "2s"
   timeout: "45s"
 hints:
+- "Посмотрите выражение умолчания event_time в pg_attrdef."
 - "Сравните now(), statement_timestamp() и clock_timestamp(). По условию нужно время каждого вызова, даже внутри одного оператора."
 - "Проверочный ремонт: ALTER TABLE walrus_lab_stamp.events ALTER COLUMN event_time SET DEFAULT clock_timestamp();"
 resolve:

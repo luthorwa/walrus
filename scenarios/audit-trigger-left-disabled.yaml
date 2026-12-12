@@ -1,7 +1,14 @@
 id: 7
+grade: junior
 category: sql-correctness
 title: audit-trigger-left-disabled
-description: "После загрузки не включили триггер аудита"
+description: "После загрузки данных UPDATE в walrus_lab_audit.items проходит успешно, но журнал walrus_lab_audit.item_audit остаётся пустым, хотя триггер items_audit на таблице items создан. Ожидалось, что каждая правка добавит строку аудита."
+solution: |
+  Почему возникает. Триггер items_audit существует, но его отключили командой ALTER TABLE ... DISABLE TRIGGER, например на время массовой загрузки, и не включили обратно. UPDATE в items выполняется, однако функция log_item не вызывается и item_audit не пополняется.
+
+  Как исправить. Посмотрите pg_trigger.tgenabled для items_audit: значение D означает, что триггер отключён, а R — что он отключён только для репликации. Включите триггер командой ALTER TABLE walrus_lab_audit.items ENABLE TRIGGER items_audit; затем выполните контрольный UPDATE и убедитесь, что в item_audit появилась строка.
+
+  Как не допустить. Не оставляйте таблицу с отключёнными триггерами после загрузки: добавляйте включение в тот же скрипт или миграцию. Проверяйте tgenabled в мониторинге и тестах, а массовую загрузку проектируйте так, чтобы не требовалось отключать аудит.
 inject:
 - type: sql
   target: primary
