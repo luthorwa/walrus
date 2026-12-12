@@ -31,6 +31,12 @@ const (
 
 	TargetPrimary = "primary"
 	TargetReplica = "replica"
+
+	// Grade - необязательный уровень сложности сценария. Пока поле заполнено
+	// только у части сценариев; отсутствие grade означает «не размечен».
+	GradeJunior = "junior"
+	GradeMiddle = "middle"
+	GradeSenior = "senior"
 )
 
 type Scenario struct {
@@ -47,11 +53,14 @@ type Scenario struct {
 	// Category - необязательная группа сценария: ops-incident для инцидентов
 	// на кластере, sql-correctness для ловушек в SQL/схеме. Старые сценарии
 	// пока могут не указывать поле.
-	Category string   `yaml:"category,omitempty"`
-	Inject   []Step   `yaml:"inject"`
-	Detect   []Detect `yaml:"detect"`
-	Hints    []string `yaml:"hints"`
-	Resolve  []Step   `yaml:"resolve"`
+	Category string `yaml:"category,omitempty"`
+	// Grade - необязательный уровень сложности: junior, middle или senior.
+	// Пустое значение допустимо, пока сценарий не размечен.
+	Grade   string   `yaml:"grade,omitempty"`
+	Inject  []Step   `yaml:"inject"`
+	Detect  []Detect `yaml:"detect"`
+	Hints   []string `yaml:"hints"`
+	Resolve []Step   `yaml:"resolve"`
 }
 
 // StorageKey - ключ сессий и рекордов в SQLite. Это Title, а не ID:
@@ -216,6 +225,10 @@ func decode(data []byte) (*Scenario, error) {
 		return nil, fmt.Errorf("%w: разбор YAML: %w", ErrValidation, err)
 	}
 
+	// grade пишут и строчными, и с заглавной: приводим к каноническому виду
+	// один раз при загрузке, чтобы API и UI не зависели от регистра в YAML.
+	sc.Grade = strings.ToLower(strings.TrimSpace(sc.Grade))
+
 	return &sc, nil
 }
 
@@ -302,6 +315,14 @@ func (s *Scenario) Validate() error {
 	}
 	if strings.TrimSpace(s.Description) == "" {
 		errs = append(errs, errors.New("description: обязательное поле не заполнено"))
+	}
+	switch s.Grade {
+	case "", GradeJunior, GradeMiddle, GradeSenior:
+	default:
+		errs = append(errs, fmt.Errorf(
+			"grade: неизвестное значение %q (допустимо: %s, %s, %s)",
+			s.Grade, GradeJunior, GradeMiddle, GradeSenior,
+		))
 	}
 	if len(s.Inject) == 0 {
 		errs = append(errs, errors.New("inject: нужен хотя бы один шаг"))

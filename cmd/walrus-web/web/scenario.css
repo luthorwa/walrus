@@ -53,6 +53,60 @@ body {
   min-width: 0;
 }
 
+/* Уровень сценария — намеренно мелкая деталь: три штриха и подпись. Пока
+   поле grade заполнено не у всех сценариев, отсутствие бейджа нормально. */
+.grade-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+
+.grade-badge[hidden] {
+  display: none;
+}
+
+.grade-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.grade-bars i {
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+
+.grade-bars i:nth-child(1) { height: 4px; }
+.grade-bars i:nth-child(2) { height: 7px; }
+.grade-bars i:nth-child(3) { height: 10px; }
+
+.grade-badge.junior .grade-bars i:nth-child(1),
+.grade-badge.middle .grade-bars i:nth-child(-n+2),
+.grade-badge.senior .grade-bars i {
+  background: var(--accent);
+}
+
+.grade-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.grade-badge.middle .grade-label,
+.grade-badge.senior .grade-label {
+  color: var(--text-secondary);
+}
+
 .detail-title {
   font-size: 38px;
   line-height: 1.15;

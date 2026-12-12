@@ -102,6 +102,7 @@ type scenarioDTO struct {
 	Title       string       `json:"title"`
 	Description string       `json:"description"`
 	Category    string       `json:"category"`
+	Grade       string       `json:"grade,omitempty"`
 	BestTime    *bestTimeDTO `json:"best_time"`
 }
 
@@ -240,6 +241,7 @@ func (s *server) scenarioDTO(sc *scenario.Scenario) (scenarioDTO, error) {
 		Title:       sc.Title,
 		Description: sc.Description,
 		Category:    sc.Category,
+		Grade:       sc.Grade,
 	}
 	bt, err := s.store.GetBestTime(sc.StorageKey())
 	if err != nil {

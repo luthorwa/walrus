@@ -114,6 +114,46 @@ func TestLoad_CategoryOptional(t *testing.T) {
 	}
 }
 
+func TestLoad_Grade(t *testing.T) {
+	without, err := loadString(t, validScenario)
+	if err != nil {
+		t.Fatalf("без grade: неожиданная ошибка: %v", err)
+	}
+	if without.Grade != "" {
+		t.Errorf("Grade = %q, ожидалась пустая строка", without.Grade)
+	}
+
+	for _, grade := range []string{GradeJunior, GradeMiddle, GradeSenior} {
+		sc, err := loadString(t, strings.Replace(
+			validScenario, "title: replication-lag", "grade: "+grade+"\ntitle: replication-lag", 1,
+		))
+		if err != nil {
+			t.Fatalf("grade=%s: неожиданная ошибка: %v", grade, err)
+		}
+		if sc.Grade != grade {
+			t.Errorf("Grade = %q, ожидалось %q", sc.Grade, grade)
+		}
+	}
+
+	// Регистр в YAML не важен: при загрузке значение приводится к нижнему.
+	mixed, err := loadString(t, strings.Replace(
+		validScenario, "title: replication-lag", "grade: Middle\ntitle: replication-lag", 1,
+	))
+	if err != nil {
+		t.Fatalf("grade=Middle: неожиданная ошибка: %v", err)
+	}
+	if mixed.Grade != GradeMiddle {
+		t.Errorf("Grade = %q, ожидалось %q", mixed.Grade, GradeMiddle)
+	}
+
+	_, err = loadString(t, strings.Replace(
+		validScenario, "title: replication-lag", "grade: lead\ntitle: replication-lag", 1,
+	))
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("grade=lead: ожидалась ошибка валидации, получено %v", err)
+	}
+}
+
 func TestLoad_TimeoutParsed(t *testing.T) {
 	content := strings.Replace(validScenario, "poll_interval: 2s", "poll_interval: 500ms\n    timeout: 1m30s", 1)
 

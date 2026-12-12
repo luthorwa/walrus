@@ -21,6 +21,14 @@
   const DEFAULT_ICON =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle></svg>';
 
+  // Уровень сценария. Пока размечены только несколько сценариев, отсутствие
+  // grade — нормальное состояние: бейдж просто не показываем.
+  const GRADES = {
+    junior: { label: "Junior" },
+    middle: { label: "Middle" },
+    senior: { label: "Senior" },
+  };
+
   const ref = decodeURIComponent((location.pathname.split("/").filter(Boolean).pop() || "").trim());
   if (!ref || ref === "scenario") {
     location.replace("/catalog");
@@ -47,6 +55,8 @@
     grid: document.getElementById("scenario-grid"),
     index: document.getElementById("detail-index"),
     cat: document.getElementById("detail-cat"),
+    grade: document.getElementById("grade-badge"),
+    gradeLabel: document.getElementById("grade-label"),
     title: document.getElementById("scenario-title"),
     desc: document.getElementById("detail-desc"),
     runLink: document.getElementById("run-link"),
@@ -99,6 +109,20 @@
     };
   }
 
+  function renderGrade(grade) {
+    const key = String(grade || "").toLowerCase();
+    const meta = GRADES[key];
+    if (!meta) {
+      el.grade.hidden = true;
+      return;
+    }
+    el.grade.hidden = false;
+    el.grade.className = "grade-badge " + key;
+    el.grade.title = "Уровень сценария: " + meta.label;
+    el.grade.setAttribute("aria-label", "Уровень сценария: " + meta.label);
+    el.gradeLabel.textContent = meta.label;
+  }
+
   function setConn(online) {
     el.connStatus.classList.toggle("offline", !online);
     el.connStatus.innerHTML =
@@ -132,6 +156,7 @@
     document.title = card.title + " — Walrus";
     el.index.textContent = "#" + pad(card.id);
     el.cat.innerHTML = meta.icon + "<span>" + escapeHtml(meta.label) + "</span>";
+    renderGrade(card.grade);
     el.title.textContent = card.title;
     el.desc.textContent = card.description || "";
     el.metaBest.textContent = best;

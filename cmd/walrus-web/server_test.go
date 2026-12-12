@@ -11,11 +11,13 @@ import (
 	"testing"
 
 	"github.com/luthorwa/walrus/internal/runner"
+	"github.com/luthorwa/walrus/internal/scenario"
 	"github.com/luthorwa/walrus/internal/store"
 )
 
 const scenarioOne = `id: 1
 title: replication-lag
+grade: junior
 description: "Репликация отстаёт"
 category: ops-incident
 inject:
@@ -141,6 +143,9 @@ func TestScenarioDetailAPI_Hints(t *testing.T) {
 	}
 	if card.Title != "replication-lag" || len(card.Hints) != 2 {
 		t.Fatalf("неверная карточка: %+v", card)
+	}
+	if card.Grade != scenario.GradeJunior {
+		t.Fatalf("grade = %q, ожидался %q", card.Grade, scenario.GradeJunior)
 	}
 	if card.Hints[0] != "первая подсказка" {
 		t.Fatalf("подсказки не совпадают: %v", card.Hints)
