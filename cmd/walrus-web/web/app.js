@@ -20,19 +20,31 @@
   };
 
   const CATEGORY_ORDER = ["ops-incident", "sql-correctness", "connection-pooling"];
+
+  // Уровень сценария. Сейчас размечены не все сценарии: без grade бейджа нет.
+  const GRADES = {
+    junior: { label: "Junior" },
+    middle: { label: "Middle" },
+    senior: { label: "Senior" },
+  };
   // Лимит вкладок общий: вкладка сценария плюс диагностические. Фон — это
   // состояние тех же вкладок, поэтому отдельного лимита у него нет.
   const MAX_TABS = 10;
   // Длина имени вкладки: как у ярлыков файлов в проводниках Windows/macOS.
   const TAB_NAME_MAX = 20;
   const TABS_KEY = "walrus.term.tabs";
+  // Высота терминала: ручка под панелью, значение запоминается.
+  const TERM_HEIGHT_KEY = "walrus.term.height";
+  const TERM_MIN_HEIGHT = 260;
 
   const state = {
     scenarios: [],
     categories: [],
     counts: {},
+    gradeCounts: {},
     allTotal: 0,
     category: "all",
+    grade: "all",
     query: "",
     card: null,
     selectedID: null,
@@ -53,6 +65,7 @@
     railSummary: document.getElementById("rail-summary"),
     search: document.getElementById("search-input"),
     chips: document.getElementById("chips-row"),
+    gradeChips: document.getElementById("grade-chips-row"),
     scenarioList: document.getElementById("scenario-list"),
     nodePills: document.getElementById("node-pills"),
     connStatus: document.getElementById("conn-status"),
@@ -60,6 +73,8 @@
 
     detailIndex: document.getElementById("detail-index"),
     detailCatPill: document.getElementById("detail-cat-pill"),
+    detailGrade: document.getElementById("detail-grade"),
+    detailGradeLabel: document.getElementById("detail-grade-label"),
     detailTitle: document.getElementById("detail-title"),
     detailDesc: document.getElementById("detail-desc"),
     aboutIndex: document.getElementById("about-index"),
@@ -87,6 +102,7 @@
     sessionCancel: document.getElementById("session-cancel"),
 
     terminalPanel: document.getElementById("terminal-panel"),
+    resizer: document.getElementById("term-resizer"),
     termTabs: document.getElementById("term-tabs"),
     termNew: document.getElementById("term-new"),
     termBody: document.getElementById("terminal-body"),
@@ -176,6 +192,22 @@
     };
   }
 
+  // applyGradeBadge прячет бейдж, если сценарий не размечен, и красит его
+  // в цвет уровня, если размечен.
+  function applyGradeBadge(node, labelNode, grade) {
+    if (!node) return;
+    const key = String(grade || "").toLowerCase();
+    const meta = GRADES[key];
+    if (!meta) {
+      node.hidden = true;
+      return;
+    }
+    node.hidden = false;
+    node.className = "grade-badge " + key;
+    node.title = "Уровень сценария: " + meta.label;
+    if (labelNode) labelNode.textContent = meta.label;
+  }
+
   function sortedCategories() {
     const known = CATEGORY_ORDER.filter((c) => state.categories.indexOf(c) >= 0);
     const extra = state.categories.filter((c) => CATEGORY_ORDER.indexOf(c) < 0).sort();
@@ -229,14 +261,17 @@
     const params = new URLSearchParams();
     if (state.query) params.set("q", state.query);
     if (state.category && state.category !== "all") params.set("category", state.category);
+    if (state.grade && state.grade !== "all") params.set("grade", state.grade);
     return api("/api/scenarios?" + params.toString())
       .then((data) => {
         state.scenarios = data.items || [];
         state.categories = data.categories || [];
         state.counts = data.category_counts || {};
+        state.gradeCounts = data.grade_counts || {};
         state.allTotal = Object.keys(state.counts).reduce((sum, key) => sum + (state.counts[key] || 0), 0);
         if (!state.allTotal) state.allTotal = data.total || 0;
         renderCategories();
+        renderGrades();
         renderStats();
         renderScenarioList();
       })
@@ -272,6 +307,43 @@
           '" role="tab" aria-selected="' +
           (active ? "true" : "false") +
           '"><span>' +
+          escapeHtml(item.label) +
+          '</span><span class="chip-count">' +
+          item.count +
+          "</span></button>"
+        );
+      })
+      .join("");
+  }
+
+  function renderGrades() {
+    const grades = [
+      { value: "junior", label: "Junior" },
+      { value: "middle", label: "Middle" },
+      { value: "senior", label: "Senior" },
+    ];
+    const items = [{ value: "all", label: "Любой", count: state.allTotal }].concat(
+      grades.map((g) => ({ value: g.value, label: g.label, count: state.gradeCounts[g.value] || 0 }))
+    );
+    el.gradeChips.innerHTML = items
+      .map((item) => {
+        const active = state.grade === item.value;
+        const gradeClass = item.value === "all" ? "" : " " + item.value;
+        const dot =
+          item.value === "all"
+            ? ""
+            : '<span class="grade-dot ' + item.value + '" aria-hidden="true"></span>';
+        return (
+          '<button type="button" class="chip grade-chip' +
+          gradeClass +
+          (active ? " active" : "") +
+          '" data-grade="' +
+          escapeHtml(item.value) +
+          '" role="tab" aria-selected="' +
+          (active ? "true" : "false") +
+          '">' +
+          dot +
+          "<span>" +
           escapeHtml(item.label) +
           '</span><span class="chip-count">' +
           item.count +
@@ -349,6 +421,7 @@
       el.detailIndex.textContent = "#---";
       el.aboutIndex.textContent = "#---";
       el.detailCatPill.textContent = "—";
+      applyGradeBadge(el.detailGrade, el.detailGradeLabel, "");
       el.detailTitle.textContent = "Выберите сценарий";
       el.detailDesc.textContent =
         "Слева — список сценариев. Выберите инцидент, чтобы увидеть описание, подсказки и запустить его в терминале.";
@@ -370,6 +443,7 @@
     el.detailIndex.textContent = "#" + pad(card.id);
     el.aboutIndex.textContent = "#" + pad(card.id);
     el.detailCatPill.innerHTML = meta.icon + "<span>" + escapeHtml(meta.label) + "</span>";
+    applyGradeBadge(el.detailGrade, el.detailGradeLabel, card.grade);
     el.detailTitle.textContent = card.title;
     el.detailDesc.textContent = card.description;
     el.metaCategory.textContent = meta.chip;
@@ -914,6 +988,101 @@
         tab.term.scrollToBottom();
       } catch (_) {}
     }
+  }
+
+  // ── terminal height ────────────────────────────────────────────────────
+  // Высота терминала меняется перетаскиванием ручки под панелью (или
+  // стрелками на ней). Значение ограничено снизу, а сверху — 85% окна,
+  // чтобы панель не превращалась в бесконечную простыню.
+  let termFitFrame = 0;
+
+  function termMaxHeight() {
+    return Math.max(TERM_MIN_HEIGHT, Math.round(window.innerHeight * 0.85));
+  }
+
+  function clampTermHeight(value) {
+    return Math.min(Math.max(Math.round(value), TERM_MIN_HEIGHT), termMaxHeight());
+  }
+
+  function scheduleTermFit() {
+    cancelAnimationFrame(termFitFrame);
+    termFitFrame = requestAnimationFrame(() => fitTab(activeTab));
+  }
+
+  function setTermHeight(value, persist) {
+    const height = clampTermHeight(value);
+    el.terminalPanel.style.height = height + "px";
+    if (el.resizer) {
+      el.resizer.setAttribute("aria-valuemin", String(TERM_MIN_HEIGHT));
+      el.resizer.setAttribute("aria-valuemax", String(termMaxHeight()));
+      el.resizer.setAttribute("aria-valuenow", String(height));
+    }
+    if (persist) {
+      try {
+        localStorage.setItem(TERM_HEIGHT_KEY, String(height));
+      } catch (_) {}
+    }
+    scheduleTermFit();
+  }
+
+  function initTermResizer() {
+    let stored = 0;
+    try {
+      stored = Number(localStorage.getItem(TERM_HEIGHT_KEY)) || 0;
+    } catch (_) {}
+    const fallback = Math.min(Math.max(Math.round(window.innerHeight * 0.58), 320), 760);
+    setTermHeight(stored > 0 ? stored : fallback, false);
+
+    let startY = 0;
+    let startHeight = 0;
+    let dragging = false;
+
+    const finish = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      el.resizer.classList.remove("dragging");
+      document.body.classList.remove("term-resizing");
+      if (event && el.resizer.hasPointerCapture && el.resizer.hasPointerCapture(event.pointerId)) {
+        try {
+          el.resizer.releasePointerCapture(event.pointerId);
+        } catch (_) {}
+      }
+      // Фиксируем фактическую высоту: она уже зажата в пределах min/max.
+      setTermHeight(el.terminalPanel.getBoundingClientRect().height, true);
+    };
+
+    el.resizer.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      dragging = true;
+      startY = event.clientY;
+      startHeight = el.terminalPanel.getBoundingClientRect().height;
+      el.resizer.classList.add("dragging");
+      document.body.classList.add("term-resizing");
+      try {
+        el.resizer.setPointerCapture(event.pointerId);
+      } catch (_) {}
+      event.preventDefault();
+    });
+
+    el.resizer.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      setTermHeight(startHeight + (event.clientY - startY), false);
+    });
+
+    el.resizer.addEventListener("pointerup", finish);
+    el.resizer.addEventListener("pointercancel", finish);
+
+    el.resizer.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      const current = el.terminalPanel.getBoundingClientRect().height;
+      setTermHeight(current + (event.key === "ArrowUp" ? -32 : 32), true);
+    });
+
+    window.addEventListener("resize", () => {
+      // После изменения окна старую высоту могло зажать по максимуму.
+      setTermHeight(el.terminalPanel.getBoundingClientRect().height, false);
+    });
   }
 
   function renderTabs() {
@@ -1600,10 +1769,24 @@
   }
 
   function nextTabAfter(tab) {
-    const visible = visibleTabs().filter((t) => t !== tab);
-    if (visible.length) return visible[0];
-    const bg = backgroundTabs().filter((t) => t !== tab);
-    return bg.length ? bg[0] : null;
+    const index = tabs.indexOf(tab);
+    if (index < 0) return null;
+
+    // Сосед справа в текущем порядке вкладок; если закрыли самую правую —
+    // сосед слева. Фоновые вкладки идут после видимых.
+    for (let i = index + 1; i < tabs.length; i += 1) {
+      if (tabs[i] !== tab && !tabs[i].minimized) return tabs[i];
+    }
+    for (let i = index - 1; i >= 0; i -= 1) {
+      if (tabs[i] !== tab && !tabs[i].minimized) return tabs[i];
+    }
+    for (let i = index + 1; i < tabs.length; i += 1) {
+      if (tabs[i] !== tab) return tabs[i];
+    }
+    for (let i = index - 1; i >= 0; i -= 1) {
+      if (tabs[i] !== tab) return tabs[i];
+    }
+    return null;
   }
 
   // cancelActiveRun останавливает прогон и восстанавливает стенд. Раньше это
@@ -1705,6 +1888,14 @@
     loadCatalog();
   });
 
+  el.gradeChips.addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-grade]");
+    if (!chip) return;
+    state.grade = chip.dataset.grade || "all";
+    renderGrades();
+    loadCatalog();
+  });
+
   el.scenarioList.addEventListener("click", (event) => {
     const row = event.target.closest("[data-id]");
     if (!row) return;
@@ -1722,9 +1913,12 @@
     }
   });
 
-  el.brand.addEventListener("click", (event) => {
-    event.preventDefault();
-    if (el.search) el.search.focus();
+  // Логотип и активная ссылка «Консоль» — не действия: ни перезагрузки,
+  // ни переноса фокуса в поиск. На каталоге и карточке сценария app.js не
+  // загружается, поэтому там логотип и «Консоль» продолжают вести в консоль.
+  el.brand.addEventListener("click", (event) => event.preventDefault());
+  document.querySelectorAll(".topnav-link.active").forEach((link) => {
+    link.addEventListener("click", (event) => event.preventDefault());
   });
 
   el.runBtn.addEventListener("click", runScenario);
@@ -1980,6 +2174,8 @@
     createRunTab(true);
     createShellTab(false);
   }
+
+  initTermResizer();
 
   // Переходы из каталога: ?node=pg2 открывает psql к узлу, ?scenario=5 —
   // карточку сценария. Ссылки живут в шапке каталога и в его карточках.

@@ -20,6 +20,13 @@
   };
 
   const CATEGORY_ORDER = ["ops-incident", "sql-correctness", "connection-pooling"];
+
+  // Уровень сценария: пока поле grade есть только у части сценариев.
+  const GRADES = {
+    junior: { label: "Junior" },
+    middle: { label: "Middle" },
+    senior: { label: "Senior" },
+  };
   const DEFAULT_ICON =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle></svg>';
 
@@ -184,6 +191,23 @@
       .join("");
   }
 
+  function gradeHTML(grade) {
+    const key = String(grade || "").toLowerCase();
+    const meta = GRADES[key];
+    if (!meta) return "";
+    return (
+      '<span class="grade-badge ' +
+      key +
+      '" role="img" aria-label="Уровень сценария: ' +
+      meta.label +
+      '" title="Уровень сценария: ' +
+      meta.label +
+      '"><span class="grade-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="grade-label">' +
+      meta.label +
+      "</span></span>"
+    );
+  }
+
   function renderCards() {
     el.grid.setAttribute("aria-busy", "false");
     if (!state.items.length) {
@@ -201,11 +225,12 @@
           '" title="Открыть сценарий #' +
           pad(sc.id) +
           ' в консоли">' +
-          '<div class="card-top">' +
+          '<div class="card-top"><span class="card-top-left">' +
           '<span class="card-index">#' +
           pad(sc.id) +
           "</span>" +
-          '<span class="cat-pill">' +
+          gradeHTML(sc.grade) +
+          '</span><span class="cat-pill">' +
           meta.icon +
           "<span>" +
           escapeHtml(meta.label) +

@@ -74,6 +74,8 @@
       </div>
 
       <div class="chips-row" id="chips-row" role="tablist" aria-label="Категории сценариев"></div>
+      <div class="rail-filter-label">Уровень</div>
+      <div class="chips-row grade-chips" id="grade-chips-row" role="tablist" aria-label="Уровень сценария"></div>
 
       <div class="rail-sort" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10"></path><path d="M4 12h7"></path><path d="M4 17h4"></path><path d="M17 5v14"></path><path d="M14 16l3 3 3-3"></path></svg>
@@ -90,6 +92,10 @@
           <div class="detail-id-row">
             <span class="card-index" id="detail-index">#---</span>
             <span class="cat-pill" id="detail-cat-pill">—</span>
+            <span class="grade-badge" id="detail-grade" hidden>
+              <span class="grade-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="grade-label" id="detail-grade-label"></span>
+            </span>
             <span class="session-chip idle" id="detail-session-chip" role="status">
               <span class="dot dot-healthy" aria-hidden="true"></span>
               <span id="detail-session-text">нет активной сессии</span>
@@ -178,50 +184,114 @@
         </div>
       </section>
 
-      <section class="console-docs" aria-label="Архитектура стенда и команды walrus">
-        <div class="docs-block">
-          <h3 class="docs-title">Архитектура стенда</h3>
-          <ul class="docs-list">
-            <li><code>dcs1–dcs3</code> — etcd-кластер Patroni (DCS)</li>
-            <li><code>pg1–pg3</code> — PostgreSQL 16 + Patroni, порты 5432–5434</li>
-            <li><code>haproxy</code> — 5000 primary, 5001 replicas</li>
-            <li><code>pgbouncer</code> — пул соединений на 6432</li>
-            <li><code>walrus-web</code> — эта консоль, 127.0.0.1:8080, состояние в <code>~/.walrus/state.db</code></li>
-            <li><code>walrus connect</code> — pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web</li>
-          </ul>
-        </div>
-        <div class="docs-block">
-          <h3 class="docs-title">Команды walrus</h3>
-          <dl class="docs-cmd-list">
-            <div class="docs-cmd">
-              <dt><code>walrus list</code></dt>
-              <dd>сценарии и личные рекорды</dd>
-            </div>
-            <div class="docs-cmd">
-              <dt><code>walrus run &lt;id|title|random&gt;</code></dt>
-              <dd>запустить сценарий — в интерфейсе или CLI на хосте</dd>
-            </div>
-            <div class="docs-cmd">
-              <dt><code>walrus connect &lt;узел&gt;</code></dt>
-              <dd>shell в контейнере стенда</dd>
-            </div>
-            <div class="docs-cmd">
-              <dt><code>walrus lint [id|title]</code></dt>
-              <dd>предупреждения по YAML</dd>
-            </div>
-            <div class="docs-cmd">
-              <dt><code>walrus reset</code></dt>
-              <dd>пересоздать стенд — только на хосте</dd>
-            </div>
-          </dl>
-        </div>
-        <p class="docs-note">
-          Вкладка работает под пользователем <code>walrus</code> в <code>/</code>;
-          <code>psql</code> уже настроен (postgres / walrus, host.docker.internal:5432).
-          <code>walrus run</code> и <code>walrus reset</code> в ней отключены,
-          чтобы не открыть вторую активную сессию на общем стенде.
-          Пилюли <code>pg1–pg3</code> в шапке открывают вкладку с psql к этому узлу.
-        </p>
+      <div class="term-resizer" id="term-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Изменить высоту терминала" title="Потяните, чтобы изменить высоту"></div>
+
+      <section class="console-docs" aria-label="Как устроен стенд и что диагностировать">
+          <div class="docs-block docs-wide">
+            <h3 class="docs-title">С чего начать</h3>
+            <ol class="docs-steps">
+              <li>Выберите сценарий в левой колонке и нажмите «Запустить сценарий». Стенд сломается — это и есть задание.</li>
+              <li>Откройте диагностику кнопкой <code>+</code> в терминале. Если нужен psql к узлу, нажмите его кнопку <code>pg1–pg3</code> в шапке.</li>
+              <li>Выполняйте команды из блока «Куда смотреть» ниже — там написано, что именно они показывают.</li>
+              <li>Нашли причину и починили — <code>done</code>. Нужна подсказка — <code>hint</code>. Сдаться и откатить стенд — <code>giveup</code>.</li>
+            </ol>
+          </div>
+
+          <div class="docs-block">
+            <h3 class="docs-title">Куда подключиться</h3>
+            <dl class="docs-cmd-list">
+              <div class="docs-cmd">
+                <dt><code>psql -h walrus-haproxy -p 5000 -U postgres</code></dt>
+                <dd>psql к текущему primary через HAProxy. Пароль <code>walrus</code> уже в окружении.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>psql -h walrus-pg1 -U postgres</code></dt>
+                <dd>psql к конкретному узлу pg1. Для других узлов — <code>walrus-pg2</code> и <code>walrus-pg3</code>.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>walrus connect pg1</code></dt>
+                <dd>Открывает shell внутри контейнера pg1. Дальше можно запустить <code>patronictl list</code> или <code>psql -U postgres</code>.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>curl -s walrus-pg1:8008/patroni</code></dt>
+                <dd>JSON от Patroni: роль узла (leader или replica) и его состояние.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>curl -s walrus-haproxy:7000/</code></dt>
+                <dd>Страница статистики HAProxy: видно, какие бэкенды UP и куда идёт трафик.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>PGPASSWORD=walrus_admin psql -h walrus-pgbouncer -p 6432 -U walrus_admin -d pgbouncer -c 'SHOW POOLS;'</code></dt>
+                <dd>Админ-консоль PgBouncer: пул, занятые и ожидающие клиенты.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="docs-block">
+            <h3 class="docs-title">Куда смотреть</h3>
+            <dl class="docs-cmd-list">
+              <div class="docs-cmd">
+                <dt><code>walrus connect pg1</code> → <code>patronictl list</code></dt>
+                <dd>Список узлов Patroni: кто лидер, кто реплика и насколько отстаёт.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>select * from pg_stat_activity;</code></dt>
+                <dd>Что сейчас выполняется и чего ждут сессии. Запускать в psql на primary.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>select * from pg_stat_replication;</code></dt>
+                <dd>Запускать <b>на primary</b>: покажет состояние репликации и лаг. На реплике вместо этого смотрите <code>pg_stat_wal_receiver</code>.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>select pid, pg_blocking_pids(pid) from pg_stat_activity where cardinality(pg_blocking_pids(pid)) &gt; 0;</code></dt>
+                <dd>Кто кого блокирует. Подробности по блокировкам — в <code>pg_locks</code>.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>show max_connections; select count(*) from pg_stat_activity;</code></dt>
+                <dd>Лимит соединений и сколько занято прямо сейчас.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="docs-block">
+            <h3 class="docs-title">Из чего состоит стенд</h3>
+            <ul class="docs-list">
+              <li><code>pg1–pg3</code> — PostgreSQL 16 + Patroni: SQL 5432–5434, REST 8008–8010</li>
+              <li><code>dcs1–dcs3</code> — etcd (DCS Patroni), порты 2379/12379/22379</li>
+              <li><code>haproxy</code> — 5000 primary, 5001 replicas, 7000 статистика</li>
+              <li><code>pgbouncer</code> — пул соединений на 6432; эта вкладка — контейнер <code>walrus-web</code></li>
+            </ul>
+          </div>
+
+          <div class="docs-block">
+            <h3 class="docs-title">Команды walrus</h3>
+            <dl class="docs-cmd-list">
+              <div class="docs-cmd">
+                <dt><code>walrus list</code></dt>
+                <dd>Сценарии и личные рекорды.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>walrus run &lt;id|title|random&gt;</code></dt>
+                <dd>Запустить сценарий. Из интерфейса или CLI на хосте.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>walrus connect &lt;узел&gt;</code></dt>
+                <dd>Shell в контейнере стенда: pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>walrus reset</code></dt>
+                <dd>Пересоздать стенд. Только на хосте.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <p class="docs-note">
+            Вкладка работает под пользователем <code>walrus</code> в <code>/</code>;
+            <code>psql</code> уже настроен (postgres / walrus).
+            <code>walrus run</code> и <code>walrus reset</code> в ней отключены,
+            чтобы не открыть вторую активную сессию на общем стенде.
+            Кнопки <code>pg1–pg3</code> в шапке открывают вкладку с psql к этому узлу.
+          </p>
       </section>
     </main>
 

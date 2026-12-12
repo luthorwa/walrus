@@ -131,6 +131,27 @@ func TestScenariosAPI_FilterAndFields(t *testing.T) {
 	}
 }
 
+func TestScenariosAPI_GradeFilter(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	var junior catalogDTO
+	getJSON(t, ts.URL+"/api/scenarios?grade=junior", &junior)
+	if junior.Total != 1 || junior.Items[0].ID != 1 {
+		t.Fatalf("grade=junior вернул %+v", junior)
+	}
+	if junior.GradeCounts[scenario.GradeJunior] != 1 {
+		t.Fatalf("неверные счётчики grade: %v", junior.GradeCounts)
+	}
+
+	var senior catalogDTO
+	getJSON(t, ts.URL+"/api/scenarios?grade=senior", &senior)
+	if senior.Total != 0 {
+		t.Fatalf("grade=senior вернул %+v", senior)
+	}
+}
+
 func TestScenarioDetailAPI_Hints(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv)

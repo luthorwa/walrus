@@ -216,6 +216,18 @@ body {
   margin-bottom: 11px;
 }
 
+/* Слева — id и уровень, справа — категория. */
+.scenario-card .card-top-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scenario-card .card-top-left .grade-badge {
+  flex-shrink: 0;
+}
+
 .scenario-card .card-index {
   font-family: var(--font-mono);
   font-size: 11px;

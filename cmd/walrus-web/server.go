@@ -110,6 +110,7 @@ type catalogDTO struct {
 	Items          []scenarioDTO  `json:"items"`
 	Categories     []string       `json:"categories"`
 	CategoryCounts map[string]int `json:"category_counts"`
+	GradeCounts    map[string]int `json:"grade_counts"`
 	Total          int            `json:"total"`
 }
 
@@ -141,17 +142,25 @@ func (s *server) handleScenarios(w http.ResponseWriter, r *http.Request) {
 
 	categories := collectCategories(scs)
 	catCounts := make(map[string]int, len(categories))
+	gradeCounts := make(map[string]int, 3)
 	for _, sc := range scs {
 		if sc.Category != "" {
 			catCounts[sc.Category]++
 		}
+		if sc.Grade != "" {
+			gradeCounts[sc.Grade]++
+		}
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	grade := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("grade")))
 
 	items := make([]scenarioDTO, 0, len(scs))
 	for _, sc := range scs {
 		if category != "" && sc.Category != category {
+			continue
+		}
+		if grade != "" && sc.Grade != grade {
 			continue
 		}
 		if q != "" && !matchesQuery(sc, q) {
@@ -169,6 +178,7 @@ func (s *server) handleScenarios(w http.ResponseWriter, r *http.Request) {
 		Items:          items,
 		Categories:     categories,
 		CategoryCounts: catCounts,
+		GradeCounts:    gradeCounts,
 		Total:          len(items),
 	})
 }
