@@ -77,7 +77,6 @@
     detailGradeLabel: document.getElementById("detail-grade-label"),
     detailTitle: document.getElementById("detail-title"),
     detailDesc: document.getElementById("detail-desc"),
-    aboutIndex: document.getElementById("about-index"),
     detailSessionChip: document.getElementById("detail-session-chip"),
     runBtn: document.getElementById("run-scenario-btn"),
     runLabel: document.getElementById("run-scenario-label"),
@@ -419,10 +418,10 @@
     const card = state.card;
     if (!card) {
       el.detailIndex.textContent = "#---";
-      el.aboutIndex.textContent = "#---";
       el.detailCatPill.textContent = "—";
       applyGradeBadge(el.detailGrade, el.detailGradeLabel, "");
       el.detailTitle.textContent = "Выберите сценарий";
+      el.detailTitle.removeAttribute("href");
       el.detailDesc.textContent =
         "Слева — список сценариев. Выберите инцидент, чтобы увидеть описание, подсказки и запустить его в терминале.";
       el.metaBest.textContent = "—";
@@ -441,10 +440,10 @@
 
     const meta = categoryMeta(card.category);
     el.detailIndex.textContent = "#" + pad(card.id);
-    el.aboutIndex.textContent = "#" + pad(card.id);
     el.detailCatPill.innerHTML = meta.icon + "<span>" + escapeHtml(meta.label) + "</span>";
     applyGradeBadge(el.detailGrade, el.detailGradeLabel, card.grade);
     el.detailTitle.textContent = card.title;
+    el.detailTitle.href = "/scenario/" + card.id;
     el.detailDesc.textContent = card.description;
     el.metaCategory.textContent = meta.chip;
     el.metaHealth.textContent = healthText();

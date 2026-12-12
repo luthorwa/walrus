@@ -101,7 +101,10 @@
               <span id="detail-session-text">нет активной сессии</span>
             </span>
           </div>
-          <h2 class="scenario-title" id="detail-title">Выберите сценарий</h2>
+          <h2 class="scenario-title">
+            <a class="scenario-title-link" id="detail-title">Выберите сценарий</a>
+          </h2>
+          <p class="scenario-desc" id="detail-desc">Слева — список сценариев. Выберите инцидент, чтобы увидеть описание, подсказки и запустить его в терминале.</p>
         </div>
         <div class="scenario-actions">
           <button type="button" class="btn btn-primary" id="run-scenario-btn" disabled>
@@ -296,15 +299,7 @@
     </main>
 
     <!-- RIGHT: INFO RAIL -->
-    <aside class="info-rail" aria-label="Сценарий, подсказки и рекорд">
-      <section class="panel" aria-labelledby="about-heading">
-        <div class="panel-header">
-          <h2 class="panel-title" id="about-heading">КАРТОЧКА</h2>
-          <span class="panel-counter" id="about-index">#---</span>
-        </div>
-        <p class="scenario-desc" id="detail-desc">Слева — список сценариев. Выберите инцидент, чтобы увидеть описание, подсказки и запустить его в терминале.</p>
-      </section>
-
+    <aside class="info-rail" aria-label="Подсказки и рекорд">
       <section class="panel" aria-labelledby="hints-heading">
         <div class="panel-header">
           <h2 class="panel-title" id="hints-heading">ПОДСКАЗКИ</h2>
