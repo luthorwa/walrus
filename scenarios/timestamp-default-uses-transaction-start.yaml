@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравнить now(), statement_timestamp() и clock_timestamp() на одной транзакции и выбрать функцию по смыслу колонки. Заменить умолчание: ALTER TABLE walrus_lab_stamp.events ALTER COLUMN event_time SET DEFAULT clock_timestamp(). Затем вставить несколько строк одной транзакцией и проверить, что значения различаются.
 
   Как не допустить. Явно описывать в схеме, какое время хранит колонка, и не использовать now() там, где нужен момент каждой вставки. Добавить тест на вставку нескольких строк одной транзакцией, чтобы подмена функции не прошла незамеченной.
+
+  Полезные команды.
+  SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'walrus_lab_stamp.events'::regclass AND a.attname = 'event_time'; — покажет текущее выражение умолчания; now() и есть причина одинаковых отметок.
+  BEGIN; SELECT now(), statement_timestamp(), clock_timestamp(); INSERT INTO walrus_lab_stamp.events (id) VALUES (1), (2); SELECT id, event_time FROM walrus_lab_stamp.events; COMMIT; — сравнит три функции времени и покажет, что now() даёт обеим строкам одну отметку.
+  ALTER TABLE walrus_lab_stamp.events ALTER COLUMN event_time SET DEFAULT clock_timestamp(); — заменит умолчание на время каждого вызова, чтобы строки одной транзакции различались.
 inject:
 - type: sql
   target: primary

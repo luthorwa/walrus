@@ -43,6 +43,12 @@ solution: |
 
   Как не допустить. Держите autovacuum включённым на всех узлах и не отключайте его «временно» без тикета с датой возврата. Мониторьте age(datfrozenxid) и долю до порога wraparound с алертами задолго до критических значений, а на больших таблицах настраивайте autovacuum так, чтобы заморозка успевала за темпом нагрузки.
 
+  Полезные команды.
+  SELECT age(datfrozenxid) FROM pg_database WHERE datname = current_database(); — покажет текущий возраст счётчика транзакций; сравните его с age_value из baseline.
+  SELECT age_value, taken_at FROM walrus_xid_baseline; — покажет возраст на момент инъекции, относительно которого detect считает прирост в 20000 транзакций.
+  ALTER SYSTEM RESET autovacuum; SELECT pg_reload_conf(); — вернёт autovacuum без рестарта (контекст sighup), после чего строки снова начнут морозиться.
+  VACUUM (FREEZE); — пройдёт по базе и заморозит строки, чтобы age(datfrozenxid) пошёл вниз; выполнять отдельной командой, не в транзакции.
+
 inject:
   - type: shell
     target: primary

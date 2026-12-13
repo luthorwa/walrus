@@ -56,6 +56,11 @@ type Options struct {
 	// Docker вообще. CLI и веб его не заполняют: поле нужно юнит-тестам,
 	// которые прогоняют orchestration Run/solveLoop без стенда.
 	Adapter Adapter
+
+	// RandomResolved ограничивает walrus run random: true - только
+	// сценарии с рекордом (решённые), false - только без рекорда
+	// (нерешённые), nil - все. Имеет смысл только вместе с ref=random.
+	RandomResolved *bool
 }
 
 // Adapter объединяет три интерфейса движка, которые в проде реализует
@@ -68,8 +73,9 @@ type Adapter interface {
 }
 
 // Run загружает сценарий и проводит его через тот же цикл, что и CLI:
-// активная сессия -> inject/detect -> hint/done/giveup.
-func Run(ctx context.Context, opts Options, ref string) error {
+// активная сессия -> inject/detect -> hint/done/giveup. Для ref=random
+// можно передать фильтры (грейд и категория в любом порядке).
+func Run(ctx context.Context, opts Options, ref string, filters ...string) error {
 	if opts.In == nil {
 		opts.In = strings.NewReader("")
 	}
@@ -87,7 +93,7 @@ func Run(ctx context.Context, opts Options, ref string) error {
 		opts.Nodes = nodes
 	}
 
-	sc, err := loadScenario(opts.ScenariosDir, ref)
+	scs, err := LoadScenarios(opts.ScenariosDir)
 	if err != nil {
 		return err
 	}
@@ -99,6 +105,11 @@ func Run(ctx context.Context, opts Options, ref string) error {
 			return err
 		}
 		defer st.Close()
+	}
+
+	sc, err := resolveScenario(scs, ref, filters, st, opts.RandomResolved)
+	if err != nil {
+		return err
 	}
 
 	out := opts.Out

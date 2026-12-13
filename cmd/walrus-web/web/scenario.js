@@ -3,18 +3,18 @@
 
   const CATEGORY_META = {
     "ops-incident": {
-      label: "OPS INCIDENT",
-      chip: "Ops Incidents",
+      label: "OPS",
+      chip: "Ops",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"></polyline></svg>',
     },
     "sql-correctness": {
-      label: "SQL CORRECTNESS",
-      chip: "SQL Correctness",
+      label: "SQL",
+      chip: "SQL",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"></path></svg>',
     },
     "connection-pooling": {
-      label: "CONNECTION POOLING",
-      chip: "Connection Pooling",
+      label: "POOLING",
+      chip: "Pooling",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="4" rx="1"></rect><rect x="4" y="10" width="16" height="4" rx="1"></rect><rect x="4" y="16" width="16" height="4" rx="1"></rect></svg>',
     },
   };
@@ -457,6 +457,14 @@
     const pill = event.target.closest("[data-node]");
     if (!pill) return;
     location.href = "/?node=" + encodeURIComponent(pill.dataset.node);
+  });
+
+  // Пилюля pgbouncer статическая и лежит вне #node-pills: клик открывает
+  // консоль с admin-консолью пула, а не psql к узлу Patroni.
+  document.querySelectorAll("#pool-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      location.href = "/?node=pgbouncer";
+    });
   });
 
   document.addEventListener("keydown", (event) => {

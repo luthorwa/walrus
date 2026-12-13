@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравните correlation для day_key в pg_stats и посмотрите EXPLAIN ANALYZE запроса WHERE day_key = 42: большой Rows Removed by Index Recheck подтверждает потерю избирательности. Для точечных и узких выборок постройте B-tree: CREATE INDEX events_day_btree ON walrus_30_brin_span.events(day_key); и проверьте, что план перестал читать лишние страницы. Если данные можно переупорядочить, пересоздайте таблицу и индекс BRIN по возрастанию day_key.
 
   Как не допустить. Выбирайте BRIN только для колонок с естественной корреляцией порядка вставки и ростом значений, например для времени. Проверяйте correlation в pg_stats после загрузки, контролируйте Rows Removed by Index Recheck в планах и не используйте BRIN для случайно распределённых ключей.
+
+  Полезные команды.
+  SELECT correlation FROM pg_stats WHERE schemaname = 'walrus_30_brin_span' AND tablename = 'events' AND attname = 'day_key'; — покажет корреляцию порядка вставки и значений, близкую к нулю при перемешанной загрузке.
+  SELECT walrus_30_brin_span.explain_probe(); — вернёт план с большим Rows Removed by Index Recheck на events_day_brin.
+  CREATE INDEX events_day_btree ON walrus_30_brin_span.events(day_key); — даст точный доступ по узкому диапазону вместо перепроверки блоков BRIN.
 inject:
 - type: sql
   target: primary

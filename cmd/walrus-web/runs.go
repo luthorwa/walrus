@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
 
 	"github.com/luthorwa/walrus/internal/runner"
@@ -50,8 +51,9 @@ func newRunManager(ctx context.Context, opts runner.Options, h *hub) *runManager
 }
 
 // Start запускает сценарий и подключает его ввод/вывод к общему hub.
-func (m *runManager) Start(ref string) error {
-	sc, err := runner.LoadScenario(m.opts.ScenariosDir, ref)
+// filters и resolved применяются только к ref=random.
+func (m *runManager) Start(ref string, filters []string, resolved *bool) error {
+	sc, err := runner.ResolveScenario(m.opts.ScenariosDir, ref, filters, m.opts.Store, resolved)
 	if err != nil {
 		return err
 	}
@@ -82,7 +84,7 @@ func (m *runManager) Start(ref string) error {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		err := runner.Run(ctx, opts, ref)
+		err := runner.Run(ctx, opts, strconv.Itoa(sc.ID))
 		if err != nil {
 			fmt.Fprintf(out, "\r\nОшибка: %v\r\n", err)
 		}

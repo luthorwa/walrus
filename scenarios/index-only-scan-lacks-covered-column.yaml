@@ -9,6 +9,12 @@ solution: |
   Как исправить. Снимите EXPLAIN (ANALYZE, BUFFERS) для SELECT state FROM walrus_30_cover.orders WHERE lookup_id = 42 и проверьте узел Index Only Scan, столбец Heap Fetches. Создайте индекс с включённым столбцом: CREATE INDEX CONCURRENTLY orders_lookup_cover_idx ON walrus_30_cover.orders (lookup_id) INCLUDE (state). После VACUUM таблицы повторите EXPLAIN: Heap Fetches должен стать нулевым, а старый индекс можно удалить, если он больше не нужен.
 
   Как не допустить. Проектируйте покрывающие индексы под реальные запросы и пересматривайте их при изменении списка выбираемых столбцов. Следите за Heap Fetches и долей Index Only Scan в мониторинге планов. Не забывайте про VACUUM: без свежей карты видимости покрывающий индекс не даёт полного выигрыша.
+
+  Полезные команды.
+  EXPLAIN (ANALYZE, BUFFERS) SELECT state FROM walrus_30_cover.orders WHERE lookup_id = 42; — покажет узел Index Only Scan и Heap Fetches, которые означают чтение таблицы за каждой строкой.
+  SELECT indexrelid::regclass, pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = 'walrus_30_cover.orders'::regclass; — покажет, какие столбцы и INCLUDE-столбцы содержит orders_lookup_idx.
+  CREATE INDEX CONCURRENTLY orders_lookup_cover_idx ON walrus_30_cover.orders (lookup_id) INCLUDE (state); — включит state в индекс и снимет чтение heap; после VACUUM Heap Fetches должен обнулиться.
+  VACUUM walrus_30_cover.orders; — обновит карту видимости, без которой покрывающий индекс всё равно обращается к таблице.
 inject:
 - type: sql
   target: primary

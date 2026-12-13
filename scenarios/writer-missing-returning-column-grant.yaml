@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверьте права через has_table_privilege и has_column_privilege или посмотрите ACL таблицы, подтвердив, что INSERT есть, а SELECT на id нет. Выдайте точечное право GRANT SELECT (id) ON items нужной роли — этого достаточно для RETURNING id — и повторите вставку от имени роли, убедившись, что вернулся идентификатор. Не выдавайте SELECT на всю таблицу, если в ней есть закрытые столбцы.
 
   Как не допустить. Описывайте в миграциях не только табличные, но и столбцовые гранты для RETURNING и проверяйте их на реальной роли в тесте. При добавлении RETURNING в новый код сверяйтесь с набором прав роли, а для аудита периодически сравнивайте ACL таблиц и столбцов с ожидаемой матрицей доступа.
+
+  Полезные команды.
+  SELECT has_table_privilege('walrus_30_acl_return_client','walrus_30_acl_return.items','INSERT') AS can_insert, has_column_privilege('walrus_30_acl_return_client','walrus_30_acl_return.items','id','SELECT') AS can_read_id; — покажет t и f: запись разрешена, а чтение id для RETURNING нет.
+  SELECT grantee, privilege_type FROM information_schema.role_table_grants WHERE table_schema = 'walrus_30_acl_return' AND table_name = 'items'; — покажет единственный табличный грант INSERT без SELECT.
+  GRANT SELECT (id) ON walrus_30_acl_return.items TO walrus_30_acl_return_client; — откроет только id для RETURNING, столбец confidential останется закрытым.
+  SET ROLE walrus_30_acl_return_client; INSERT INTO walrus_30_acl_return.items(id) VALUES (1) RETURNING id; RESET ROLE; — проверит вставку с RETURNING от имени роли.
 inject:
 - type: sql
   target: primary

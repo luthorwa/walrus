@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверьте входной контракт: CHECK уже гарантирует положительные числа до девяти цифр, так что приведение безопасно. Замените выражение на max(run_number::integer)::text, сохранив тип результата. Выполните представление и убедитесь, что latest равен 10. Если порядок нужен постоянно, храните номер числом.
 
   Как не допустить. Храните числовые идентификаторы в числовом типе, а text оставляйте для действительно строковых кодов. Если формат менять нельзя, используйте выравнивание нулями и проверяйте его ограничением. Добавьте тест с парами 9 и 10.
+
+  Полезные команды.
+  SELECT run_number FROM walrus_lab_text_sort.imports ORDER BY run_number COLLATE "C"; — покажет порядок 1, 10, 2, в котором 2 стоит последней.
+  SELECT max(run_number) AS text_max, max(run_number::integer)::text AS int_max FROM walrus_lab_text_sort.imports; — сравнит лексикографический максимум 2 с числовым 10.
+  SELECT run_number FROM walrus_lab_text_sort.latest; — покажет текущее значение представления до и после правки.
+  CREATE OR REPLACE VIEW walrus_lab_text_sort.latest AS SELECT (max(run_number::integer)::text COLLATE "C") AS run_number FROM walrus_lab_text_sort.imports; — переведёт сравнение в integer; CHECK уже гарантирует безопасное приведение.
 inject:
 - type: sql
   target: primary

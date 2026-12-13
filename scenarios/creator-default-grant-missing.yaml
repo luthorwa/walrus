@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверьте ACL самой таблицы через has_table_privilege и наличие записи в pg_default_acl для роли-создателя. Выдайте доступ к уже созданной таблице: GRANT SELECT ON walrus_30_acl_creator.new_data TO walrus_30_acl_creator_client; и настройте будущие таблицы: ALTER DEFAULT PRIVILEGES FOR ROLE walrus_30_acl_creator_maker IN SCHEMA walrus_30_acl_creator GRANT SELECT ON TABLES TO walrus_30_acl_creator_client; После этого создайте проверочную таблицу и убедитесь, что клиент читает её без отдельного GRANT.
 
   Как не допустить. Привязывайте default privileges к той роли, под которой реально работают миграции, и указывайте схему явно. Проверяйте pg_default_acl в тестах миграций и добавляйте smoke-тест, который создаёт таблицу и читает её от имени прикладной роли.
+
+  Полезные команды.
+  SELECT has_table_privilege('walrus_30_acl_creator_client', 'walrus_30_acl_creator.new_data', 'SELECT'); — покажет false у new_data, тогда как для old_data тот же вызов даёт true.
+  SELECT d.defaclobjtype, a.grantee::regrole, a.privilege_type FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a WHERE d.defaclrole = to_regrole('walrus_30_acl_creator_maker') AND d.defaclnamespace = to_regnamespace('walrus_30_acl_creator'); — покажет, есть ли у создателя default privileges на SELECT для таблиц этой схемы.
+  GRANT SELECT ON walrus_30_acl_creator.new_data TO walrus_30_acl_creator_client; — починит уже созданную таблицу, которую default privileges не покрывают.
+  ALTER DEFAULT PRIVILEGES FOR ROLE walrus_30_acl_creator_maker IN SCHEMA walrus_30_acl_creator GRANT SELECT ON TABLES TO walrus_30_acl_creator_client; — применит правило к будущим таблицам, которые создаст walrus_30_acl_creator_maker.
 inject:
 - type: sql
   target: primary

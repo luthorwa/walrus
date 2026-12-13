@@ -9,6 +9,11 @@ solution: |
   Как исправить. Проверьте reloptions таблицы через pg_class.reloptions или pg_options_to_table, а объём мусора — по n_dead_tup или pgstattuple. Верните штатное обслуживание командой ALTER TABLE walrus_30_av_off.items RESET (autovacuum_enabled); при необходимости сразу выполните VACUUM (ANALYZE) и убедитесь, что n_dead_tup снизился.
 
   Как не допустить. Не отключайте autovacuum на постоянных таблицах: для загрузок используйте временные или unlogged-таблицы. Добавьте проверку reloptions в ревью миграций и мониторьте n_dead_tup и возраст транзакций, чтобы настройка не осталась забытой.
+
+  Полезные команды.
+  SELECT reloptions FROM pg_class WHERE oid = 'walrus_30_av_off.items'::regclass; — покажет, отключён ли autovacuum для таблицы.
+  SELECT n_dead_tup, last_autovacuum FROM pg_stat_user_tables WHERE relname = 'items'; — покажет накопленный мусор и время последнего обслуживания.
+  ALTER TABLE walrus_30_av_off.items RESET (autovacuum_enabled); — вернёт штатное обслуживание; после этого выполните VACUUM (ANALYZE).
 inject:
 - type: sql
   target: primary

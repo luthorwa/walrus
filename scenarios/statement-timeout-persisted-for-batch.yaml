@@ -9,6 +9,11 @@ solution: |
   Как исправить. Проверить pg_db_role_setting для проблемной роли и значение statement_timeout в её сессии. Поднять лимит до разумного для регламента, например ALTER ROLE walrus_30_timeout_acl_client SET statement_timeout TO '2s' или больше, либо сбросить настройку роли и задавать таймаут только конкретному заданию. Клиенту нужно новое подключение, чтобы получить изменённое значение; после этого прогнать запрос и убедиться, что он завершается.
 
   Как не допустить. Не задавать агрессивные таймауты роли по умолчанию, а настраивать их на уровне приложения, пула или отдельного задания. Хранить политику таймаутов в миграциях и проверять pg_db_role_setting при разборе отмен запросов.
+
+  Полезные команды.
+  SELECT s.setconfig FROM pg_db_role_setting s WHERE s.setrole = to_regrole('walrus_30_timeout_acl_client')::oid; — покажет настройки роли; statement_timeout=50ms объясняет мгновенную отмену запроса.
+  ALTER ROLE walrus_30_timeout_acl_client SET statement_timeout TO '2s'; — поднимет лимит для регламентных сессий роли; новое значение подхватит только новое подключение.
+  ALTER ROLE walrus_30_timeout_acl_client RESET statement_timeout; — сбросит настройку роли, если таймаут нужно задавать лишь конкретному заданию.
 inject:
 - type: sql
   target: primary

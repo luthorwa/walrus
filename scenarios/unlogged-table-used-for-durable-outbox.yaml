@@ -9,6 +9,10 @@ solution: |
   Как исправить. Проверить relpersistence в pg_class: значение u подтверждает UNLOGGED. Перевести таблицу в обычный режим через ALTER TABLE walrus_lab_outbox.outbox SET LOGGED. На большой таблице это переписывание под блокировкой, поэтому выполнять в окно обслуживания и следить за свободным местом. После переключения проверить, что relpersistence равен p, и что изменения доезжают на реплику.
 
   Как не допустить. Выбирать UNLOGGED только для временных или восстановимых данных, а для outbox и других источников истины использовать LOGGED. Добавить проверку relpersistence в ревью миграций и в тесты схемы.
+
+  Полезные команды.
+  SELECT relpersistence FROM pg_class WHERE oid = 'walrus_lab_outbox.outbox'::regclass; — покажет режим таблицы; u означает UNLOGGED и отсутствие WAL.
+  ALTER TABLE walrus_lab_outbox.outbox SET LOGGED; — переведёт таблицу в журналируемый режим, чтобы изменения попадали в WAL и на реплики; на большой таблице это переписывание под блокировкой.
 inject:
 - type: sql
   target: primary

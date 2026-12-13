@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравните doc->'state' и doc->>'state' на трёх строках: отсутствие ключа, json null и обычное значение. Перепишите представление через текстовое извлечение и обратное приведение: to_jsonb(coalesce(doc->>'state','unknown')), чтобы тип столбца остался jsonb. Проверьте, что для id=2 выводится unknown, а для id=3 выводится ok.
 
   Как не допустить. Различайте отсутствие ключа и json null в контракте данных и обрабатывайте оба случая явно. Покрывайте представления тестами на все три варианта значения. При необходимости нормализуйте документы на входе, а не в каждом отчёте.
+
+  Полезные команды.
+  SELECT id, doc->'state' AS json_value, doc->>'state' AS text_value FROM walrus_30_json_null.events ORDER BY id; — покажет разницу между отсутствующим ключом, JSON null и обычным значением ok.
+  SELECT pg_get_viewdef('walrus_30_json_null.states'::regclass, true); — покажет coalesce по jsonb, который не перехватывает явный JSON null.
+  CREATE OR REPLACE VIEW walrus_30_json_null.states AS SELECT id, to_jsonb(coalesce(doc->>'state','unknown')) AS state FROM walrus_30_json_null.events; — заменит JSON null на unknown и сохранит тип столбца jsonb; применяйте в отчёте.
 inject:
 - type: sql
   target: primary

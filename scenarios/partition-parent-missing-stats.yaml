@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравните pg_stats для родителя и секций: для родителя должна появиться строка с inherited = true. Выполните ANALYZE walrus_train_plan_stats.events и повторите контрольную группировку. Сверьте rows и actual rows на узле агрегации в EXPLAIN (ANALYZE, BUFFERS). После каждой массовой загрузки анализируйте родителя, а не только новые секции.
 
   Как не допустить. Включите ANALYZE родителя в конец загрузочного процесса и проверяйте last_analyze в pg_stat_user_tables. Мониторьте расхождение оценок и факта в pg_stat_statements. Добавьте тест на план после загрузки, чтобы регрессия статистики ловилась до продакшена.
+
+  Полезные команды.
+  SELECT tablename, attname, inherited, n_distinct FROM pg_stats WHERE schemaname = 'walrus_train_plan_stats' AND attname = 'status' ORDER BY inherited; — покажет строки для events_lo и events_hi и отсутствие строки с inherited = true для events.
+  ANALYZE walrus_train_plan_stats.events; — соберёт статистику родителя, которую планировщик использует до отсечения секций.
+  EXPLAIN (ANALYZE, BUFFERS) SELECT status, count(*) FROM walrus_train_plan_stats.events GROUP BY status; — покажет rows и actual rows на узле группировки до и после ANALYZE.
 inject:
   - type: sql
     target: primary

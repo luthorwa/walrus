@@ -23,6 +23,12 @@ solution: |
 
   Как не допустить. Храните auth_query в конфиг-менеджменте и проверяйте существование функции при выкатке миграций, а служебную роль из auth_file держите вне обычной ротации паролей — это аварийный доступ. Перед RELOAD прогоняйте smoke-тест аутентификации через пул и добавьте алерт на bouncer config error в логах.
 
+  Полезные команды.
+  PGPASSWORD=walrus_admin psql -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres -c "SELECT 1" — воспроизведёт FATAL: bouncer config error, пока auth_query смотрит в несуществующую функцию.
+  PGPASSWORD=walrus_admin psql -h 127.0.0.1 -p 5432 -U walrus_admin -d postgres -c "SELECT 1" — прямое подключение к PostgreSQL с тем же паролем работает, значит сломан слой пула.
+  SELECT proname FROM pg_proc WHERE proname IN ('walrus_pgbouncer_auth','walrus_pgbouncer_auth_missing'); — покажет, что существует только walrus_pgbouncer_auth, а auth_query ссылается на _missing.
+  sed -i 's|^auth_query = .*|auth_query = SELECT * FROM public.walrus_pgbouncer_auth($1)|' /etc/pgbouncer/pgbouncer.ini — вернёт рабочую функцию; затем chown postgres:postgres, chmod 0640 и RELOAD под служебной ролью walrus_pgbouncer_auth.
+
 inject:
   - type: shell
     target: pgbouncer

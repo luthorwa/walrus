@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравнить EXPLAIN для конкретного значения tenant 2 и для универсального плана: смотреть Plan Rows и тип скана. Если оценка завышена, включить custom plan для проблемного запроса — plan_cache_mode = force_custom_plan на уровне функции, роли или сессии, либо переписать запрос так, чтобы оценка не зависела от параметра. Проверить, что для tenant 2 план использует events_tenant_idx и оценка близка к фактическому числу строк.
 
   Как не допустить. Не включать force_generic_plan глобально и ограничивать plan_cache_mode конкретными ролями или запросами. Следить за гистограммами и расширенной статистикой по неравномерным колонкам, прогонять EXPLAIN на редких значениях параметров, а не только на типичных.
+
+  Полезные команды.
+  SELECT (walrus_lab_generic_plan.show_plan(2) #>> '{0,Plan,Plan Rows}')::integer; — покажет оценку строк для арендатора 2 в универсальном плане; большое значение указывает на завышение.
+  SELECT walrus_lab_generic_plan.show_plan(2) #>> '{0,Plan,Node Type}'; — покажет тип скана верхнего узла; Seq Scan вместо Index Scan по events_tenant_idx подтверждает перекос.
+  ALTER FUNCTION walrus_lab_generic_plan.show_plan(integer) SET plan_cache_mode TO 'force_custom_plan'; — заставит учебную функцию строить план по фактическому tenant 2, чтобы использовать events_tenant_idx.
 inject:
 - type: sql
   target: primary

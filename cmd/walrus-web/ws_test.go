@@ -55,6 +55,47 @@ func readWS(t *testing.T, conn *websocket.Conn) string {
 	return string(data)
 }
 
+func TestParseRunInvocation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		input    string
+		ref      string
+		filters  []string
+		resolved *bool
+		wantErr  bool
+	}{
+		{name: "id", input: "5", ref: "5"},
+		{name: "random filters", input: "random junior Ops", ref: "random", filters: []string{"junior", "Ops"}},
+		{name: "flags anywhere", input: "-r random junior", ref: "random", filters: []string{"junior"}, resolved: boolPtr(true)},
+		{name: "unresolved", input: "random -u SQL", ref: "random", filters: []string{"SQL"}, resolved: boolPtr(false)},
+		{name: "empty", input: " ", wantErr: true},
+		{name: "conflict", input: "random -r -u", wantErr: true},
+		{name: "flag without random", input: "5 -r", wantErr: true},
+		{name: "unknown flag", input: "random --fast", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref, filters, resolved, err := parseRunInvocation(tc.input)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ожидалась ошибка, получено ref=%q filters=%v resolved=%v", ref, filters, resolved)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseRunInvocation: %v", err)
+			}
+			if ref != tc.ref || strings.Join(filters, ",") != strings.Join(tc.filters, ",") {
+				t.Fatalf("ref=%q filters=%v, ожидались %q %v", ref, filters, tc.ref, tc.filters)
+			}
+			if (resolved == nil) != (tc.resolved == nil) || (resolved != nil && *resolved != *tc.resolved) {
+				t.Fatalf("resolved=%v, ожидался %v", resolved, tc.resolved)
+			}
+		})
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
 func TestWSRepliesWithoutActiveRun(t *testing.T) {
 	srv := newTestServer(t)
 	ts := httptest.NewServer(srv)
@@ -65,7 +106,7 @@ func TestWSRepliesWithoutActiveRun(t *testing.T) {
 	if err := conn.WriteMessage(websocket.TextMessage, []byte("run")); err != nil {
 		t.Fatalf("WriteMessage: %v", err)
 	}
-	if got := readWS(t, conn); !strings.Contains(got, "Использование: run <id|title>") {
+	if got := readWS(t, conn); !strings.Contains(got, "Использование: run <id|title|random>") {
 		t.Fatalf("на пустой run получено %q", got)
 	}
 

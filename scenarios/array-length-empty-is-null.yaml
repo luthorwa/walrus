@@ -9,6 +9,11 @@ solution: |
   Как исправить. Проверьте данные запросом, который отдельно считает строки с recipients IS NULL и с recipients = ARRAY[]::int[]. Замените условие на cardinality(recipients) = 0: CREATE OR REPLACE VIEW walrus_30_array_empty.empty_lists AS SELECT id FROM walrus_30_array_empty.jobs WHERE cardinality(recipients) = 0; Затем сверьте результат с ожидаемым набором id и решите, должны ли NULL попадать в выборку.
 
   Как не допустить. Договоритесь в модели данных, что означает NULL и что означает пустой массив, и зафиксируйте это ограничением или комментарием. Покрывайте такие выборки тестами на оба случая и не используйте array_length там, где нужна длина с учётом пустого массива.
+
+  Полезные команды.
+  SELECT id, recipients, array_length(recipients,1) AS len, cardinality(recipients) AS card FROM walrus_30_array_empty.jobs ORDER BY id; — покажет NULL в len и card и у пустого массива, и у NULL.
+  SELECT id FROM walrus_30_array_empty.empty_lists ORDER BY id; — покажет, что представление сейчас не возвращает ни одной строки.
+  CREATE OR REPLACE VIEW walrus_30_array_empty.empty_lists AS SELECT id FROM walrus_30_array_empty.jobs WHERE cardinality(recipients) = 0; — начнёт отдавать id 1 с пустым массивом, а строка id 2 с NULL останется вне выборки.
 inject:
 - type: sql
   target: primary

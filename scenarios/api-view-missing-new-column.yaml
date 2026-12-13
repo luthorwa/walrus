@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравните pg_attribute для items и api_items и пересоздайте представление, сохранив прежние столбцы на своих местах: CREATE OR REPLACE VIEW walrus_lab_view_cols.api_items AS SELECT id, name, category FROM walrus_lab_view_cols.items; После этого проверьте, что запрос к представлению возвращает category и не сломал порядок колонок для клиентов.
 
   Как не допустить. Не полагайтесь на SELECT * в определениях представлений и API-контрактах: перечисляйте столбцы явно. Добавляйте изменение представления в ту же миграцию, что и изменение таблицы, и проверяйте контракт автотестом, который сверяет набор колонок.
+
+  Полезные команды.
+  SELECT attnum, attname, atttypid::regtype FROM pg_attribute WHERE attrelid = 'walrus_lab_view_cols.api_items'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum; — покажет фактический набор колонок представления без category.
+  SELECT pg_get_viewdef('walrus_lab_view_cols.api_items'::regclass); — покажет сохранённое определение с устаревшим списком из SELECT *.
+  CREATE OR REPLACE VIEW walrus_lab_view_cols.api_items AS SELECT id, name, category FROM walrus_lab_view_cols.items; — добавит category в конец, сохранив id и name на прежних позициях.
 inject:
 - type: sql
   target: primary

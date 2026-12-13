@@ -9,6 +9,12 @@ solution: |
   Как исправить. Найдите определение дефолта через pg_attrdef и pg_get_expr, затем сверьте сохранённые строки с source_map по order_id. Снимите дефолт: ALTER TABLE walrus_lab_sentinel.orders ALTER COLUMN store_id DROP DEFAULT. Исправьте старые строки через UPDATE ... FROM source_map и добавьте проверку, что INSERT без store_id теперь завершается ошибкой NOT NULL.
 
   Как не допустить. Не давайте обязательным бизнес-полям дефолтов-заглушек: пусть отсутствие значения падает на входе. Передавайте store_id явно во всех путях загрузки. Добавьте тест на вставку без обязательного поля и периодическую сверку с источником.
+
+  Полезные команды.
+  SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d WHERE d.adrelid = 'walrus_lab_sentinel.orders'::regclass AND d.adnum = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = d.adrelid AND a.attname = 'store_id'); — покажет DEFAULT 99, который подставляется при вставке.
+  SELECT o.id, o.store_id, m.store_id AS expected FROM walrus_lab_sentinel.orders o JOIN walrus_lab_sentinel.source_map m ON m.order_id = o.id WHERE o.store_id IS DISTINCT FROM m.store_id; — покажет заказ 1 с магазином 99 вместо 7.
+  ALTER TABLE walrus_lab_sentinel.orders ALTER COLUMN store_id DROP DEFAULT; — снимет заглушку; после этого INSERT без store_id будет падать на NOT NULL.
+  UPDATE walrus_lab_sentinel.orders o SET store_id = m.store_id FROM walrus_lab_sentinel.source_map m WHERE o.id = m.order_id AND o.store_id IS DISTINCT FROM m.store_id; — вернёт сохранённым строкам значение из источника.
 inject:
 - type: sql
   target: primary

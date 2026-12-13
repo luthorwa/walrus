@@ -9,6 +9,11 @@ solution: |
   Как исправить. Найти нарушителей запросом с условием code !~ '^[A-Z]{2}-[0-9]{3}$'. В одной транзакции снять ограничение code_fmt, привести коды к канону, заменив CD-456-copy на CD-456, и добавить CHECK с заякоренным шаблоном ^[A-Z]{2}-[0-9]{3}$. После COMMIT проверить, что вставка значения с мусором отклоняется.
 
   Как не допустить. Заякоривать регулярные выражения в CHECK с обеих сторон и тестировать ограничение на пограничных значениях: корректный код, код с хвостом, пустая строка. Такие проверки включать в миграционные тесты, чтобы ослабленный шаблон не прошёл ревью.
+
+  Полезные команды.
+  SELECT id, code FROM walrus_30_regex_check.warehouses WHERE code COLLATE "C" !~ '^[A-Z]{2}-[0-9]{3}$'; — найдёт строки с мусором после номера; здесь это id 2 с CD-456-copy.
+  BEGIN; ALTER TABLE walrus_30_regex_check.warehouses DROP CONSTRAINT code_fmt; UPDATE walrus_30_regex_check.warehouses SET code = 'CD-456' WHERE id = 2; ALTER TABLE walrus_30_regex_check.warehouses ADD CONSTRAINT code_fmt CHECK (code COLLATE "C" ~ '^[A-Z]{2}-[0-9]{3}$'); COMMIT; — снимает старый шаблон, исправляет код и ставит заякоренное ограничение одной транзакцией.
+  SELECT walrus_30_regex_check.allows_garbage(); — после исправления вернёт false, потому что ZZ-999-test больше не проходит проверку.
 inject:
 - type: sql
   target: primary

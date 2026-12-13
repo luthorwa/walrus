@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/luthorwa/walrus/internal/scenario"
+	"github.com/luthorwa/walrus/internal/store"
 )
 
 // Регрессия: у replication-lag Timeout=45s и PollInterval=2s.
@@ -226,6 +228,111 @@ func TestFindScenario_Random(t *testing.T) {
 
 	if _, err := findScenario(nil, "random"); err == nil {
 		t.Fatal("random без сценариев должен давать ошибку")
+	}
+}
+
+func TestParseRandomFilters(t *testing.T) {
+	scs := []*scenario.Scenario{
+		{ID: 1, Title: "a", Category: "ops-incident", Grade: scenario.GradeJunior},
+		{ID: 2, Title: "b", Category: "ops-incident", Grade: scenario.GradeSenior},
+		{ID: 3, Title: "c", Category: "sql-correctness", Grade: scenario.GradeJunior},
+	}
+
+	for _, tc := range []struct {
+		name   string
+		tokens []string
+		grade  string
+		cat    string
+	}{
+		{"грейд и категория", []string{"junior", "Ops-incidents"}, scenario.GradeJunior, "ops-incident"},
+		{"обратный порядок", []string{"OPS_INCIDENTS", "Junior"}, scenario.GradeJunior, "ops-incident"},
+		{"категория двумя словами", []string{"SQL", "Correctness", "junior"}, scenario.GradeJunior, "sql-correctness"},
+		{"только грейд", []string{"senior"}, scenario.GradeSenior, ""},
+		{"только категория", []string{"sql"}, "", "sql-correctness"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseRandomFilters(scs, tc.tokens)
+			if err != nil {
+				t.Fatalf("ParseRandomFilters: %v", err)
+			}
+			if got.Grade != tc.grade || got.Category != tc.cat {
+				t.Fatalf("получено %+v, ожидались grade=%q category=%q", got, tc.grade, tc.cat)
+			}
+		})
+	}
+}
+
+func TestParseRandomFilters_UnknownCategory(t *testing.T) {
+	scs := []*scenario.Scenario{
+		{ID: 1, Title: "a", Category: "ops-incident", Grade: scenario.GradeJunior},
+		{ID: 2, Title: "b", Category: "sql-correctness", Grade: scenario.GradeMiddle},
+	}
+
+	_, err := ParseRandomFilters(scs, []string{"junior", "performance"})
+	if err == nil {
+		t.Fatal("неизвестная категория должна давать ошибку")
+	}
+	for _, want := range []string{"performance", "OPS", "SQL", "junior", "middle", "senior"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("в ошибке нет %q: %v", want, err)
+		}
+	}
+}
+
+func TestFilterScenariosByResolved(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	scs := []*scenario.Scenario{
+		{ID: 1, Title: "solved"},
+		{ID: 2, Title: "unsolved"},
+	}
+	if _, err := st.RecordBestTime("solved", 30, 0); err != nil {
+		t.Fatalf("RecordBestTime: %v", err)
+	}
+
+	got, err := filterScenariosByResolved(scs, st, true)
+	if err != nil {
+		t.Fatalf("filter resolved: %v", err)
+	}
+	if len(got) != 1 || got[0].Title != "solved" {
+		t.Fatalf("решённые: %+v", got)
+	}
+
+	got, err = filterScenariosByResolved(scs, st, false)
+	if err != nil {
+		t.Fatalf("filter unresolved: %v", err)
+	}
+	if len(got) != 1 || got[0].Title != "unsolved" {
+		t.Fatalf("нерешённые: %+v", got)
+	}
+}
+
+func TestFindScenario_RandomWithFilters(t *testing.T) {
+	scs := []*scenario.Scenario{
+		{ID: 1, Title: "a", Category: "ops-incident", Grade: scenario.GradeJunior},
+		{ID: 2, Title: "b", Category: "ops-incident", Grade: scenario.GradeSenior},
+		{ID: 3, Title: "c", Category: "sql-correctness", Grade: scenario.GradeJunior},
+	}
+
+	for i := 0; i < 20; i++ {
+		sc, err := findScenarioWithFilters(scs, "random", []string{"junior", "ops-incidents"})
+		if err != nil {
+			t.Fatalf("findScenarioWithFilters: %v", err)
+		}
+		if sc.ID != 1 {
+			t.Fatalf("фильтр junior+ops-incident вернул %+v", sc)
+		}
+	}
+
+	if _, err := findScenarioWithFilters(scs, "random", []string{"senior", "sql-correctness"}); err == nil {
+		t.Fatal("пустая выборка должна давать ошибку")
+	}
+	if _, err := findScenarioWithFilters(scs, "1", []string{"junior"}); err == nil {
+		t.Fatal("фильтры допустимы только для random")
 	}
 }
 

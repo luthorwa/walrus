@@ -29,6 +29,12 @@ solution: |
 
   Как не допустить. Задавайте statement_timeout по умолчанию для интерактивных и аналитических ролей и отдельный, более щедрый, для пакетных задач. Ограничивайте такие запросы LIMIT и выносите тяжёлую аналитику на реплику, а на длительность запросов настройте мониторинг с алертом.
 
+  Полезные команды.
+  SELECT pid, now() - query_start AS running, state, query FROM pg_stat_activity WHERE query LIKE '%walrus_runaway%' AND pid <> pg_backend_pid(); — найдёт именно наш запрос по маркеру-комментарию и покажет, сколько он уже считается.
+  SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%walrus_runaway%' AND state = 'active' AND pid <> pg_backend_pid(); — завершит этот запрос, не трогая чужие сессии.
+  ALTER DATABASE postgres SET statement_timeout = '30s'; — поставит лимит на уровне базы; для отдельной роли то же делает ALTER ROLE ... SET statement_timeout.
+  SHOW statement_timeout; — покажет действующий таймаут текущей сессии, который до исправления равен 0.
+
 inject:
   - type: shell
     target: primary

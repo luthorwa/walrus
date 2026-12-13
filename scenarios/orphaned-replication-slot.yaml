@@ -26,6 +26,11 @@ solution: |
 
   Как не допустить. Удаляйте слот вместе с репликой и добавьте в процедуру вывода узла из эксплуатации шаг проверки pg_replication_slots. Настройте мониторинг неактивных слотов и объёма pg_wal, чтобы забытый слот не приводил к заполнению диска.
 
+  Полезные команды.
+  SELECT slot_name, slot_type, active, restart_lsn FROM pg_replication_slots; — покажет неактивный физический слот orphaned_slot_demo и его restart_lsn.
+  SELECT pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) FROM pg_replication_slots WHERE slot_name = 'orphaned_slot_demo'; — покажет, сколько WAL удерживает слот.
+  SELECT pg_drop_replication_slot('orphaned_slot_demo'); — удалит забытый слот и разрешит переработку WAL; применять, только когда active = false.
+
 inject:
   # Идемпотентно: повторный запуск после прерванной сессии не падает на
   # "replication slot already exists". Если слот уже есть, SELECT не вернёт

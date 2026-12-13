@@ -409,12 +409,12 @@ func (s *server) handleWSMessage(c *wsClient, raw string) {
 
 	head, rest, _ := strings.Cut(msg, " ")
 	if strings.EqualFold(head, "run") {
-		ref := strings.TrimSpace(rest)
-		if ref == "" {
-			c.enqueue([]byte("\r\nИспользование: run <id|title>\r\n"))
+		ref, filters, resolved, err := parseRunInvocation(rest)
+		if err != nil {
+			c.enqueue([]byte("\r\n" + err.Error() + "\r\n"))
 			return
 		}
-		err := s.runs.Start(ref)
+		err = s.runs.Start(ref, filters, resolved)
 		switch {
 		case errors.Is(err, errRunActive):
 			c.enqueue([]byte("\r\nУже идёт активный запуск — показан текущий диалог.\r\n"))
@@ -426,9 +426,57 @@ func (s *server) handleWSMessage(c *wsClient, raw string) {
 
 	if err := s.runs.SendLine(msg); err != nil {
 		if errors.Is(err, errNoRun) {
-			c.enqueue([]byte("\r\nНет активного запуска. Сначала: run <id|title>\r\n"))
+			c.enqueue([]byte("\r\nНет активного запуска. Сначала: run <id|title|random>\r\n"))
 		}
 	}
+}
+
+// parseRunInvocation разбирает строку после run: id/title/random, фильтры
+// грейда и категории в любом порядке и флаги -r/--resolved, -u/--unresolved.
+func parseRunInvocation(rest string) (string, []string, *bool, error) {
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return "", nil, nil, errors.New("Использование: run <id|title|random> [грейд] [категория] [-r|-u]")
+	}
+
+	var ref string
+	var filters []string
+	var resolved *bool
+
+	for _, field := range fields {
+		switch field {
+		case "-r", "--resolved":
+			if resolved != nil && !*resolved {
+				return "", nil, nil, errors.New("--resolved и --unresolved взаимоисключающие")
+			}
+			v := true
+			resolved = &v
+			continue
+		case "-u", "--unresolved":
+			if resolved != nil && *resolved {
+				return "", nil, nil, errors.New("--resolved и --unresolved взаимоисключающие")
+			}
+			v := false
+			resolved = &v
+			continue
+		}
+		if strings.HasPrefix(field, "-") {
+			return "", nil, nil, fmt.Errorf("неизвестный флаг %q; допустимо: -r/--resolved, -u/--unresolved", field)
+		}
+		if ref == "" {
+			ref = field
+			continue
+		}
+		filters = append(filters, field)
+	}
+
+	if ref == "" {
+		return "", nil, nil, errors.New("Использование: run <id|title|random> [грейд] [категория] [-r|-u]")
+	}
+	if resolved != nil && !strings.EqualFold(ref, "random") {
+		return "", nil, nil, errors.New("флаги --resolved/--unresolved допустимы только с random")
+	}
+	return ref, filters, resolved, nil
 }
 
 // --- helpers --------------------------------------------------------------

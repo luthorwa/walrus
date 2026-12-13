@@ -22,6 +22,12 @@ solution: |
 
   Как не допустить. Держите max_client_conn заметно выше пикового числа клиентов и согласуйте его с default_pool_size и лимитами PostgreSQL. Добавьте мониторинг SHOW STATS и SHOW POOLS на приближение к лимиту и помните, что admin console в max_client_conn не входит — это аварийный путь доступа.
 
+  Полезные команды.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CONFIG" — строка max_client_conn покажет текущий лимит клиентских сокетов (5 после инъекции).
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres -c "SELECT 1" — воспроизведёт FATAL: no more connections allowed, пока все пять слотов заняты.
+  pgrep -a -x psql — покажет процессы-держатели pg_sleep(600) в контейнере walrus-pgbouncer, которые занимают клиентские слоты.
+  sed -i 's/^max_client_conn = .*/max_client_conn = 200/' /etc/pgbouncer/pgbouncer.ini — вернёт лимит 200; выполнять в контейнере walrus-pgbouncer, затем chown postgres:postgres, chmod 0640 и RELOAD в admin console.
+
 inject:
   - type: shell
     target: pgbouncer

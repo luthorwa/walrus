@@ -43,6 +43,13 @@
           <span class="node-role">—</span>
         </div>
       </div>
+      <button type="button" class="node-pill" id="pool-pill" data-node="pgbouncer"
+              title="PgBouncer: admin-консоль и SHOW POOLS · нажмите, чтобы открыть"
+              aria-label="Открыть admin-консоль PgBouncer">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="node-name">pgbouncer</span>
+        <span class="node-role">pool</span>
+      </button>
 
       <span class="topbar-divider" aria-hidden="true"></span>
       <span class="conn-status" id="conn-status" aria-live="polite">
@@ -76,6 +83,9 @@
       <div class="chips-row" id="chips-row" role="tablist" aria-label="Категории сценариев"></div>
       <div class="rail-filter-label">Уровень</div>
       <div class="chips-row grade-chips" id="grade-chips-row" role="tablist" aria-label="Уровень сценария"></div>
+      <div class="rail-filter-label">Статус</div>
+      <div class="chips-row status-chips" id="status-chips-row" role="tablist" aria-label="Статус сценария"></div>
+      <button type="button" class="btn btn-ghost rail-random" id="random-scenario-btn" title="Запустить случайный сценарий с текущими фильтрами">Случайный сценарий</button>
 
       <div class="rail-sort" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10"></path><path d="M4 12h7"></path><path d="M4 17h4"></path><path d="M17 5v14"></path><path d="M14 16l3 3 3-3"></path></svg>
@@ -224,10 +234,19 @@
                 <dd>Страница статистики HAProxy: видно, какие бэкенды UP и куда идёт трафик.</dd>
               </div>
               <div class="docs-cmd">
-                <dt><code>PGPASSWORD=walrus_admin psql -h walrus-pgbouncer -p 6432 -U walrus_admin -d pgbouncer -c 'SHOW POOLS;'</code></dt>
-                <dd>Админ-консоль PgBouncer: пул, занятые и ожидающие клиенты.</dd>
+                <dt><code>walrus connect pgbouncer</code> → <code>SHOW POOLS;</code></dt>
+                <dd>Admin-консоль PgBouncer: пул, занятые и ожидающие клиенты. Команда сразу открывает psql в базе <code>pgbouncer</code> с нужным портом и паролем. Shell — <code>walrus connect pgbouncer -- bash</code>.</dd>
+              </div>
+              <div class="docs-cmd">
+                <dt><code>PGPASSWORD=walrus_admin psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer</code></dt>
+                <dd>Та же admin-консоль с хоста: порт 6432 опубликован на loopback. Внутри этой вкладки вместо <code>127.0.0.1</code> можно писать <code>walrus-pgbouncer</code>.</dd>
               </div>
             </dl>
+            <p class="docs-note">
+              Имена <code>walrus-*</code> резолвятся только внутри docker-сети, поэтому
+              команды этого блока выполняются в диагностической вкладке. С хоста
+              используйте <code>127.0.0.1</code> и опубликованные порты.
+            </p>
           </div>
 
           <div class="docs-block">
@@ -274,12 +293,12 @@
                 <dd>Сценарии и личные рекорды.</dd>
               </div>
               <div class="docs-cmd">
-                <dt><code>walrus run &lt;id|title|random&gt;</code></dt>
-                <dd>Запустить сценарий. Из интерфейса или CLI на хосте.</dd>
+                <dt><code>walrus run &lt;id|title|random&gt; [грейд] [категория]</code></dt>
+                <dd>Запустить сценарий. Для <code>random</code> фильтры можно писать в любом порядке: <code>walrus run random junior Ops</code>. Флаги <code>-r/--resolved</code> и <code>-u/--unresolved</code> оставляют только решённые или нерешённые. Категории: <code>OPS</code>, <code>SQL</code>, <code>Pooling</code>.</dd>
               </div>
               <div class="docs-cmd">
                 <dt><code>walrus connect &lt;узел&gt;</code></dt>
-                <dd>Shell в контейнере стенда: pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web.</dd>
+                <dd>Shell в контейнере стенда: pg1–pg3, dcs1–dcs3, haproxy, pgbouncer, web. Для <code>pgbouncer</code> по умолчанию открывается admin-консоль psql.</dd>
               </div>
               <div class="docs-cmd">
                 <dt><code>walrus reset</code></dt>
@@ -293,7 +312,8 @@
             <code>psql</code> уже настроен (postgres / walrus).
             <code>walrus run</code> и <code>walrus reset</code> в ней отключены,
             чтобы не открыть вторую активную сессию на общем стенде.
-            Кнопки <code>pg1–pg3</code> в шапке открывают вкладку с psql к этому узлу.
+            Кнопки <code>pg1–pg3</code> в шапке открывают вкладку с psql к этому узлу,
+            а <code>pgbouncer</code> — admin-консоль пула с уже выполненным <code>SHOW POOLS;</code>.
           </p>
       </section>
     </main>

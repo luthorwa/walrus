@@ -27,6 +27,13 @@
 
     <div class="topbar-right">
       <div class="node-pills" id="node-pills" aria-label="Состояние узлов кластера"></div>
+      <button type="button" class="node-pill" id="pool-pill" data-node="pgbouncer"
+              title="PgBouncer: admin-консоль и SHOW POOLS · нажмите, чтобы открыть в терминале"
+              aria-label="Открыть admin-консоль PgBouncer">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="node-name">pgbouncer</span>
+        <span class="node-role">pool</span>
+      </button>
       <span class="topbar-divider" aria-hidden="true"></span>
       <span class="conn-status" id="conn-status" aria-live="polite">
         <span class="dot dot-danger" aria-hidden="true"></span>

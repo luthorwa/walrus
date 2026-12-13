@@ -9,6 +9,14 @@ solution: |
   Как исправить. Воспроизведите ошибку вызовом put и найдите индекс в pg_indexes или через описание таблицы jobs, обратив внимание на его WHERE. Допишите в ON CONFLICT тот же предикат: ON CONFLICT(task_key) WHERE active DO UPDATE SET payload = EXCLUDED.payload, затем повторите вызов и проверьте, что активная строка обновилась, а архивная осталась на месте.
 
   Как не допустить. Держите текст arbiter-индекса и текст ON CONFLICT рядом в одном месте, например в функции или миграции, чтобы они менялись вместе. Добавьте тесты на upsert активной задачи и на повторный upsert архивной, а сами тесты гоняйте на схеме, где частичный индекс уже создан.
+
+  Полезные команды.
+  SELECT indexdef FROM pg_indexes WHERE schemaname = 'walrus_30_upsert_pred' AND indexname = 'jobs_active_uk'; — покажет предикат WHERE active, который обязан повторить ON CONFLICT.
+  SELECT walrus_30_upsert_pred.bad_conflict_target(); — вернёт true, пока put падает с 42P10 на голом conflict target.
+  SELECT task_key, active, payload FROM walrus_30_upsert_pred.jobs WHERE task_key = 'sync'; — покажет активную и архивную строки: после ремонта обновится только активная.
+  CREATE OR REPLACE FUNCTION walrus_30_upsert_pred.put(k text,v text) RETURNS void LANGUAGE sql AS $f$
+    INSERT INTO walrus_30_upsert_pred.jobs VALUES(k,true,v) ON CONFLICT(task_key) WHERE active DO UPDATE SET payload=EXCLUDED.payload
+  $f$; — добавит предикат arbiter-индекса в функцию, чтобы она снова обновляла активную задачу.
 inject:
 - type: sql
   target: primary

@@ -9,6 +9,11 @@ solution: |
   Как исправить. Перенесите фильтр в ON: LEFT JOIN jobs j ON j.user_id = u.id AND j.status = 'done'. Оставьте count(j.id), чтобы отсутствие работ давало ноль, и группировку по u.id. Проверьте, что в отчёте появились все три клиента и у 2 и 3 стоит 0. Сравните результат с подзапросом-эталоном.
 
   Как не допустить. Зафиксируйте правило: условия по правой таблице внешнего соединения живут в ON, а в WHERE остаются только фильтры по левой. Добавьте тест на клиента без активности. Ревьюьте отчёты отдельно от обычных запросов.
+
+  Полезные команды.
+  SELECT * FROM walrus_30_outer_where.activity ORDER BY id; — покажет только клиента 1, без строк для клиентов 2 и 3.
+  SELECT u.id, count(j.id) AS completed FROM walrus_30_outer_where.users u LEFT JOIN walrus_30_outer_where.jobs j ON j.user_id = u.id AND j.status = 'done' GROUP BY u.id ORDER BY u.id; — эталон с тремя строками и нулями у клиентов 2 и 3.
+  CREATE OR REPLACE VIEW walrus_30_outer_where.activity AS SELECT u.id, count(j.id) AS completed FROM walrus_30_outer_where.users u LEFT JOIN walrus_30_outer_where.jobs j ON j.user_id = u.id AND j.status = 'done' GROUP BY u.id; — перенесёт фильтр в ON; после этого в отчёте появятся все клиенты.
 inject:
 - type: sql
   target: primary

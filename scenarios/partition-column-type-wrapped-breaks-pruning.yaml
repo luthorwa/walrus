@@ -9,6 +9,11 @@ solution: |
   Как исправить. Посмотрите EXPLAIN и найдите лишнюю секцию february среди дочерних узлов. Приводите не ключ, а константу: WHERE day = DATE '2026-01-10'. Пересоздайте представление и убедитесь, что в плане осталась только january. Проверьте также, что индекс по day используется.
 
   Как не допустить. Не оборачивайте столбец секционирования в функции и приведения в предикатах. Передавайте параметры правильного типа из приложения. Добавьте тест на план для типовых запросов к партиционированным таблицам.
+
+  Полезные команды.
+  SELECT * FROM walrus_30_prune_cast.explain_probe(); — вернёт план в JSON, где среди дочерних узлов есть лишняя секция february.
+  EXPLAIN SELECT * FROM walrus_30_prune_cast.jan_day; — покажет чтение january и february из-за приведения day::text в предикате.
+  CREATE OR REPLACE VIEW walrus_30_prune_cast.jan_day AS SELECT id FROM walrus_30_prune_cast.events WHERE day = DATE '2026-01-10'; — уберёт приведение ключа; в плане останется только january.
 inject:
 - type: sql
   target: primary

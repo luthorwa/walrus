@@ -9,6 +9,11 @@ solution: |
   Как исправить. Проверить pg_index.indisvalid для events_code_idx и список подключённых индексов в pg_inherits, убедиться, что events_b_code_idx построен по тому же столбцу code. Затем выполнить ALTER INDEX walrus_lab_part_index.events_code_idx ATTACH PARTITION walrus_lab_part_index.events_b_code_idx и повторно проверить, что indisvalid стал true, а план запроса по events использует индекс.
 
   Как не допустить. Строить индекс сразу на родителе обычным CREATE INDEX, тогда PostgreSQL сам создаст и подключит индексы всех секций, либо автоматизировать ATTACH для каждой секции в одной миграции. Добавить в релизный чек-лист проверку indisvalid и pg_inherits, а в мониторинг — недействительные индексы.
+
+  Полезные команды.
+  SELECT c.relname, i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'walrus_lab_part_index.events'::regclass; — покажет объявленные на родителе индексы и действителен ли events_code_idx.
+  SELECT inhparent::regclass AS parent_idx, inhrelid::regclass AS child_idx FROM pg_inherits WHERE inhparent = 'walrus_lab_part_index.events_code_idx'::regclass; — покажет, какие индексы секций уже подключены к родительскому.
+  ALTER INDEX walrus_lab_part_index.events_code_idx ATTACH PARTITION walrus_lab_part_index.events_b_code_idx; — подключит недостающий индекс секции events_b, после чего indisvalid станет true и план по events начнёт использовать индекс.
 inject:
 - type: sql
   target: primary

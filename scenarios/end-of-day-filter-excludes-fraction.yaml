@@ -9,6 +9,11 @@ solution: |
   Как исправить. Посмотрите определение представления через pg_get_viewdef('walrus_lab_day_range.daily') или \d+ walrus_lab_day_range.daily. Замените закрытый интервал на полуоткрытый: happened_at >= TIMESTAMP '2026-02-01' AND happened_at < TIMESTAMP '2026-02-02', пересоздав представление через CREATE OR REPLACE VIEW. Проверьте, что в отчёте появилась строка 23:59:59.500, а запись ровно в 00:00 следующего дня осталась за границей.
 
   Как не допустить. Для любых интервалов времени используйте полуоткрытую границу: начало включается, начало следующего периода нет. Не округляйте время до секунды и не сравнивайте дату через приведение к строке. Добавьте в тесты строки на границах суток и с дробными долями секунды.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_lab_day_range.daily'::regclass, true); — покажет закрытый интервал BETWEEN ... 23:59:59 в определении отчёта.
+  SELECT id, happened_at FROM walrus_lab_day_range.events WHERE happened_at >= TIMESTAMP '2026-02-01' AND happened_at < TIMESTAMP '2026-02-02' ORDER BY happened_at; — покажет все строки суток, включая операцию 23:59:59.500.
+  CREATE OR REPLACE VIEW walrus_lab_day_range.daily AS SELECT id FROM walrus_lab_day_range.events WHERE happened_at >= TIMESTAMP '2026-02-01' AND happened_at < TIMESTAMP '2026-02-02'; — заменит закрытый интервал полуоткрытым; применяйте для любых границ суток.
 inject:
 - type: sql
   target: primary

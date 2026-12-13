@@ -9,6 +9,12 @@ solution: |
   Как исправить. Сравните число входных строк на один SKU с ожидаемой одной и проверьте ревизию, попавшую в catalog. Сверните update_source до одной строки на SKU через DISTINCT ON (sku) с ORDER BY sku, revision DESC или оконную функцию row_number, затем повторно вызовите apply_feed и убедитесь, что cents равны значению из максимальной ревизии.
 
   Как не допустить. Держите нормализацию ленты отдельным представлением или CTE и покройте её тестом на SKU с несколькими ревизиями. На код-ревью проверяйте, что UPDATE FROM соединяется с отношением, уникальным по ключу соединения, а для версионируемого источника последняя версия выбирается явно.
+
+  Полезные команды.
+  SELECT sku, revision, cents FROM walrus_30_update_from.feed ORDER BY sku, revision DESC; — покажет все ревизии ленты: у SKU 7 последняя ревизия 3 хранит 155.
+  SELECT sku, count(*) AS rows_per_sku FROM walrus_30_update_from.update_source GROUP BY sku; — покажет, что в представление попадает больше одной строки на SKU, поэтому UPDATE FROM выбирает произвольную ревизию.
+  CREATE OR REPLACE VIEW walrus_30_update_from.update_source AS SELECT DISTINCT ON (sku) sku, revision, cents FROM walrus_30_update_from.feed ORDER BY sku, revision DESC; — свернёт ленту до последней ревизии на SKU, после чего apply_feed станет однозначным.
+  SELECT walrus_30_update_from.apply_feed(); — перезапустит загрузку из нормализованного представления; контрольный SELECT cents FROM walrus_30_update_from.catalog WHERE sku = 7 должен вернуть 155.
 inject:
 - type: sql
   target: primary

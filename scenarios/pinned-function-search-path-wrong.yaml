@@ -9,6 +9,11 @@ solution: |
   Как исправить. Посмотреть pg_proc.proconfig для функции и убедиться, что там указана старая схема. Исправить привязку через ALTER FUNCTION walrus_lab_func_path.get_value() SET search_path TO pg_catalog, walrus_lab_func_path, pg_temp либо убрать SET и квалифицировать таблицу в теле функции. После изменения вызвать функцию и сравнить результат с walrus_lab_func_path.settings.
 
   Как не допустить. В функциях с закреплённым search_path и в SECURITY DEFINER всегда квалифицировать имена таблиц. Перечислять в search_path только pg_catalog, рабочую схему и pg_temp, а расхождение proconfig с ожидаемым ловить в ревью миграций и тестом на эталонную таблицу.
+
+  Полезные команды.
+  SELECT p.proconfig FROM pg_proc p WHERE p.oid = 'walrus_lab_func_path.get_value()'::regprocedure; — покажет закреплённый search_path функции; старая схема в списке объясняет чтение legacy.
+  SELECT walrus_lab_func_path.get_value(), (SELECT value FROM walrus_lab_func_path.settings) AS expected; — сравнит текущий результат функции с актуальной таблицей и покажет расхождение.
+  ALTER FUNCTION walrus_lab_func_path.get_value() SET search_path TO pg_catalog, walrus_lab_func_path, pg_temp; — заменит старую схему на рабочую; после этого функция вернёт current.
 inject:
 - type: sql
   target: primary

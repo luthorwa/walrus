@@ -9,6 +9,12 @@ solution: |
   Как исправить. Найдите повторы запросом SELECT external_ref, count(*) FROM orders GROUP BY external_ref HAVING count(*) > 1. Определите правило слияния: в этой выгрузке строки равнозначны, поэтому оставляют меньший id. В одной транзакции возьмите LOCK TABLE в ACCESS EXCLUSIVE, удалите лишние строки и добавьте UNIQUE (external_ref). Проверьте, что повторная вставка EXT-1 теперь отклоняется.
 
   Как не допустить. Создавайте ограничение натурального ключа в той же миграции, что и таблицу. При мердже источников дедуплицируйте данные до вставки или используйте INSERT ... ON CONFLICT с явным правилом. Добавьте тест на повтор внешнего номера.
+
+  Полезные команды.
+  SELECT external_ref, count(*) AS rows, min(id) AS keep_id, max(id) AS drop_id FROM walrus_lab_dup_key.orders GROUP BY external_ref HAVING count(*) > 1; — покажет EXT-1 с id 1 и 2.
+  SELECT conname, contype, conkey FROM pg_constraint WHERE conrelid = 'walrus_lab_dup_key.orders'::regclass; — покажет, что уникального ограничения по external_ref нет.
+  DELETE FROM walrus_lab_dup_key.orders a USING walrus_lab_dup_key.orders b WHERE a.external_ref = b.external_ref AND a.id > b.id; — оставит строку с меньшим id; выполняйте в транзакции после LOCK TABLE ... ACCESS EXCLUSIVE.
+  ALTER TABLE walrus_lab_dup_key.orders ADD CONSTRAINT orders_external_ref_uk UNIQUE (external_ref); — закрепит натуральный ключ; после очистки дубликатов повторная вставка EXT-1 будет отклонена.
 inject:
 - type: sql
   target: primary

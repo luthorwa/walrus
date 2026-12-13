@@ -9,6 +9,11 @@ solution: |
   Как исправить. Найти дубли группировкой по tenant_id и key. Удалить синтетическую строку id 2, оставив настройку id 1 глобальной, и пересоздать ограничение с NULLS NOT DISTINCT: UNIQUE NULLS NOT DISTINCT (tenant_id, key). Затем повторить вставку дубля и убедиться, что она отклоняется.
 
   Как не допустить. Там, где NULL — значимое значение, например «глобальная настройка», сразу применять UNIQUE NULLS NOT DISTINCT либо делать колонку NOT NULL с отдельным признаком области. Проверять такие ограничения тестами на NULL-значения.
+
+  Полезные команды.
+  SELECT tenant_id, key, count(*) FROM walrus_30_null_unique.settings GROUP BY tenant_id, key HAVING count(*) > 1; — покажет дубли; пара NULL и color встречается дважды.
+  BEGIN; DELETE FROM walrus_30_null_unique.settings WHERE id = 2; ALTER TABLE walrus_30_null_unique.settings DROP CONSTRAINT settings_key, ADD CONSTRAINT settings_key UNIQUE NULLS NOT DISTINCT (tenant_id, key); COMMIT; — удалит синтетический дубль и пересоздаст ограничение с NULLS NOT DISTINCT.
+  SELECT i.indnullsnotdistinct FROM pg_index i JOIN pg_constraint c ON c.conindid = i.indexrelid WHERE c.conrelid = 'walrus_30_null_unique.settings'::regclass AND c.conname = 'settings_key'; — покажет, что ограничение теперь считает NULL равными значениями.
 inject:
 - type: sql
   target: primary

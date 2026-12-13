@@ -9,6 +9,11 @@ solution: |
   Как исправить. Убедитесь, что ограничение существует и не является отложенным: SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE conrelid = 'walrus_30_fk_order.child'::regclass AND conname = 'child_ref'. Переведите его в режим DEFERRABLE INITIALLY DEFERRED командой ALTER TABLE walrus_30_fk_order.child ALTER CONSTRAINT child_ref DEFERRABLE INITIALLY DEFERRED. Проверка тогда выполняется при COMMIT, и импорт в любом порядке проходит. Повторите загрузку и убедитесь, что транзакция фиксируется без ошибки внешнего ключа.
 
   Как не допустить. Для импортов с произвольным порядком таблиц заранее делайте межтабличные ключи отложенными либо загружайте данные в порядке зависимостей. Добавьте в тесты импорт с обратным порядком строк и проверку condeferrable и condeferred в миграции. Помните, что отложенная проверка переносит ошибку на COMMIT и требует, чтобы вся загрузка шла одной транзакцией.
+
+  Полезные команды.
+  SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE conrelid = 'walrus_30_fk_order.child'::regclass AND conname = 'child_ref'; — покажет, проверяется ли child_ref сразу после вставки или при COMMIT.
+  SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'walrus_30_fk_order.child'::regclass AND contype = 'f'; — покажет полное определение внешнего ключа и ссылку на parent.
+  ALTER TABLE walrus_30_fk_order.child ALTER CONSTRAINT child_ref DEFERRABLE INITIALLY DEFERRED; — перенесёт проверку child_ref на COMMIT; применяйте до повторного импорта, пока вся загрузка идёт одной транзакцией.
 inject:
 - type: sql
   target: primary

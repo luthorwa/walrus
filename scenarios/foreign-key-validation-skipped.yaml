@@ -9,6 +9,12 @@ solution: |
   Как исправить. Найдите нарушителей запросом с LEFT JOIN orders к customers или NOT EXISTS по customer_id. Восстановите отсутствующую родительскую строку, если она должна быть, как в учебной системе: INSERT INTO walrus_train_fk.customers VALUES (99, 'Клиент 99'). Затем выполните ALTER TABLE walrus_train_fk.orders VALIDATE CONSTRAINT orders_customer_fk и проверьте convalidated в pg_constraint. В рабочей базе VALIDATE берёт менее строгую блокировку, чем повторное создание ключа, но всё равно читает таблицу.
 
   Как не допустить. Считайте NOT VALID временной мерой и закрывайте её отдельной задачей с датой. После добавления ключа сразу проверяйте convalidated и наличие нарушителей. Добавьте в миграционный процесс шаг VALIDATE и тест, который не даст выкатить непроверенное ограничение.
+
+  Полезные команды.
+  SELECT conname, convalidated FROM pg_constraint WHERE conrelid = 'walrus_train_fk.orders'::regclass AND conname = 'orders_customer_fk'; — покажет, что ключ добавлен как NOT VALID и ещё не проверен.
+  SELECT o.id, o.customer_id FROM walrus_train_fk.orders o LEFT JOIN walrus_train_fk.customers c ON c.id = o.customer_id WHERE c.id IS NULL; — покажет заказы без клиента, включая заказ 103 со ссылкой на 99.
+  INSERT INTO walrus_train_fk.customers VALUES (99, 'Клиент 99'); — восстановит отсутствующего клиента, на которого ссылается заказ 103.
+  ALTER TABLE walrus_train_fk.orders VALIDATE CONSTRAINT orders_customer_fk; — проверит накопленные строки и выставит convalidated; применяйте после устранения нарушителей.
 inject:
   - type: sql
     target: primary

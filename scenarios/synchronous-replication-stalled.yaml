@@ -36,6 +36,12 @@ solution: |
 
   Как не допустить. Не редактируйте synchronous_standby_names вручную в обход Patroni: имя реплики — это её application_name, и оно должно совпадать с полем name. Добавьте алерт на долгие COMMIT с wait_event = SyncRep и проверяйте настройку после каждого failover или пересоздания узла.
 
+  Полезные команды.
+  SELECT pid, state, wait_event, query FROM pg_stat_activity WHERE wait_event = 'SyncRep' AND pid <> pg_backend_pid(); — покажет коммиты, которые ждут подтверждения синхронной реплики.
+  SELECT application_name, state, sync_state FROM pg_stat_replication; — покажет реальные имена реплик pg1, pg2, pg3, которых нет в текущем списке.
+  SELECT setting, source FROM pg_settings WHERE name = 'synchronous_standby_names'; — покажет значение "walrus-sync-missing" и источник postgresql.auto.conf.
+  ALTER SYSTEM RESET synchronous_standby_names; SELECT pg_reload_conf(); — снимет ожидание без рестарта (контекст sighup); затем завершите зависшие сессии через pg_terminate_backend.
+
 inject:
   - type: shell
     target: primary

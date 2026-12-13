@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверить relreplident в pg_class, набор операций в публикации и наличие уникального индекса по NOT NULL столбцу. В таблице уже есть индекс items_external_id_key, его и назначить: ALTER TABLE walrus_lab_pub_ident.items REPLICA IDENTITY USING INDEX items_external_id_key. Затем повторить UPDATE и убедиться, что подписчик применил изменение.
 
   Как не допустить. Для таблиц в публикациях с UPDATE и DELETE требовать первичный ключ или заранее выбранный уникальный NOT NULL индекс. Проверять relreplident при подключении таблицы к CDC и в ревью миграций, а также держать тест на UPDATE и DELETE через публикацию.
+
+  Полезные команды.
+  SELECT relreplident FROM pg_class WHERE oid = 'walrus_lab_pub_ident.items'::regclass; — покажет режим replica identity; d без первичного ключа означает, что UPDATE и DELETE не найдут строку.
+  SELECT pubupdate, pubdelete FROM pg_publication WHERE pubname = 'walrus_lab_pub_ident_pub'; — покажет, что публикация передаёт UPDATE и DELETE, для которых нужен ключ идентичности.
+  SELECT indexrelid::regclass FROM pg_index WHERE indrelid = 'walrus_lab_pub_ident.items'::regclass AND indisunique; — покажет уникальный индекс items_external_id_key, который можно назначить ключом идентичности.
+  ALTER TABLE walrus_lab_pub_ident.items REPLICA IDENTITY USING INDEX items_external_id_key; — назначит уникальный индекс по NOT NULL столбцу external_id, после чего подписчик сможет применять изменения.
 inject:
 - type: sql
   target: primary

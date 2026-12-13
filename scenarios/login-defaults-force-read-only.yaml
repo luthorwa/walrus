@@ -9,6 +9,12 @@ solution: |
   Как исправить. Посмотрите pg_db_role_setting для этой роли: в setconfig будет default_transaction_read_only=on. Снимите настройку командой ALTER ROLE walrus_lab_read_only_client RESET default_transaction_read_only. Переподключитесь: уже открытые сессии сохраняют прежний режим. Проверьте SHOW default_transaction_read_only и выполните тестовый INSERT под этой ролью.
 
   Как не допустить. Управляйте ролями и их настройками через миграции, а не руками на проде. Не копируйте профили доступа из шаблонов без ревью. Добавьте в CI проверку записи под сервисной ролью и периодический аудит pg_db_role_setting.
+
+  Полезные команды.
+  SELECT r.rolname, s.setdatabase, s.setconfig FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname = 'walrus_lab_read_only_client'; — покажет default_transaction_read_only=on в настройках роли.
+  ALTER ROLE walrus_lab_read_only_client RESET default_transaction_read_only; — снимет переопределение; применится только к новым сессиям.
+  SHOW default_transaction_read_only; — в новом подключении под этой ролью должен вернуть off.
+  SELECT usename, count(*) FROM pg_stat_activity WHERE usename = 'walrus_lab_read_only_client' GROUP BY usename; — покажет старые сессии, которые ещё держат прежний режим и требуют переподключения.
 inject:
 - type: sql
   target: primary

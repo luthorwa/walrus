@@ -9,6 +9,11 @@ solution: |
   Как исправить. Посмотрите pg_trigger.tgenabled для items_audit: значение D означает, что триггер отключён, а R — что он отключён только для репликации. Включите триггер командой ALTER TABLE walrus_lab_audit.items ENABLE TRIGGER items_audit; затем выполните контрольный UPDATE и убедитесь, что в item_audit появилась строка.
 
   Как не допустить. Не оставляйте таблицу с отключёнными триггерами после загрузки: добавляйте включение в тот же скрипт или миграцию. Проверяйте tgenabled в мониторинге и тестах, а массовую загрузку проектируйте так, чтобы не требовалось отключать аудит.
+
+  Полезные команды.
+  SELECT tgname, tgenabled, tgisinternal FROM pg_trigger WHERE tgrelid = 'walrus_lab_audit.items'::regclass; — покажет D у items_audit, то есть полное отключение триггера.
+  SELECT count(*) FROM walrus_lab_audit.item_audit; — покажет, что журнал пуст после UPDATE в items.
+  ALTER TABLE walrus_lab_audit.items ENABLE TRIGGER items_audit; — вернёт вызов walrus_lab_audit.log_item на каждый UPDATE; выполнять сразу после массовой загрузки.
 inject:
 - type: sql
   target: primary

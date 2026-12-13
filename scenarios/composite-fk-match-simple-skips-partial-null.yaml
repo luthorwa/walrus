@@ -9,6 +9,12 @@ solution: |
   Как исправить. Найдите смешанные NULL запросом WHERE (region IS NULL) <> (number IS NULL) и восстановите недостающие значения по источнику. Пересоздайте ограничение с MATCH FULL: ALTER TABLE walrus_30_fk_match.child DROP CONSTRAINT child_ref, ADD CONSTRAINT child_ref FOREIGN KEY (region, number) REFERENCES walrus_30_fk_match.parent(region, number) MATCH FULL; Затем убедитесь, что confmatchtype = f и convalidated = true, а вставка частичного NULL отклоняется.
 
   Как не допустить. Для составных ключей заранее решайте, допустимы ли частичные NULL, и по умолчанию используйте MATCH FULL. Проверяйте confmatchtype в ревью схемы и добавляйте тесты на вставку строк с половиной составного идентификатора.
+
+  Полезные команды.
+  SELECT id, region, number FROM walrus_30_fk_match.child WHERE (region IS NULL) <> (number IS NULL); — покажет строку id = 1 с половиной составного ключа, которую пропустил MATCH SIMPLE.
+  SELECT conname, confmatchtype, convalidated FROM pg_constraint WHERE conrelid = 'walrus_30_fk_match.child'::regclass AND contype = 'f'; — покажет s в confmatchtype, то есть режим MATCH SIMPLE.
+  UPDATE walrus_30_fk_match.child SET number = 9 WHERE id = 1 AND region = 1 AND number IS NULL; — восстановит недостающую половину ссылки по parent, иначе MATCH FULL не добавить.
+  ALTER TABLE walrus_30_fk_match.child DROP CONSTRAINT child_ref, ADD CONSTRAINT child_ref FOREIGN KEY (region, number) REFERENCES walrus_30_fk_match.parent(region, number) MATCH FULL; — запретит частичные NULL и оставит допустимой только полную пару.
 inject:
 - type: sql
   target: primary

@@ -160,24 +160,61 @@ func lintScenarios(out io.Writer, dir string, args []string) error {
 
 // newRunCommand запускает один сценарий.
 func newRunCommand(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
-		Use:   "run <id|title|random>",
+	cmd := &cobra.Command{
+		Use:   "run <id|title|random> [грейд] [категория]",
 		Short: "Запустить сценарий по id, title или случайный",
-		Args:  cobra.ExactArgs(1),
+		Long: `Запустить сценарий по id, title или случайный.
+
+Для random можно указать грейд и категорию в любом порядке:
+  walrus run random
+  walrus run random junior
+  walrus run random junior Ops
+  walrus run random SQL senior
+  walrus run random Pooling --unresolved
+
+Категории: OPS, SQL, POOLING. Флаги -r/--resolved и -u/--unresolved
+ограничивают random по наличию рекорда: решённые или ещё не решённые.`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := rejectReadonly("walrus run"); err != nil {
 				return err
 			}
+			resolved, err := cmd.Flags().GetBool("resolved")
+			if err != nil {
+				return err
+			}
+			unresolved, err := cmd.Flags().GetBool("unresolved")
+			if err != nil {
+				return err
+			}
+			if resolved && unresolved {
+				return fmt.Errorf("--resolved и --unresolved взаимоисключающие")
+			}
+			var status *bool
+			if resolved {
+				v := true
+				status = &v
+			} else if unresolved {
+				v := false
+				status = &v
+			}
+			if status != nil && !strings.EqualFold(strings.TrimSpace(args[0]), "random") {
+				return fmt.Errorf("флаги --resolved/--unresolved допустимы только с random")
+			}
 			return runner.Run(cmd.Context(), runner.Options{
-				ScenariosDir: opts.scenariosDir,
-				StateDB:      opts.stateDB,
-				Nodes:        opts.nodes,
-				In:           opts.in,
-				Out:          cmd.OutOrStdout(),
-				ErrOut:       opts.errOut,
-			}, args[0])
+				ScenariosDir:   opts.scenariosDir,
+				StateDB:        opts.stateDB,
+				Nodes:          opts.nodes,
+				In:             opts.in,
+				Out:            cmd.OutOrStdout(),
+				ErrOut:         opts.errOut,
+				RandomResolved: status,
+			}, args[0], args[1:]...)
 		},
 	}
+	cmd.Flags().BoolP("resolved", "r", false, "только решённые сценарии (есть рекорд)")
+	cmd.Flags().BoolP("unresolved", "u", false, "только нерешённые сценарии (рекорда нет)")
+	return cmd
 }
 
 // newResetCommand пересоздаёт стенд и закрывает активную сессию.

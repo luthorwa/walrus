@@ -38,6 +38,12 @@ solution: |
 
   Как не допустить. Разделяйте «конфиг перечитан» и «конфиг применён»: в чек-листе изменений параметров проверяйте pending_restart и контекст параметра из pg_settings. Плановые рестарты проводите через patronictl с переключением ролей, а изменения параметров — через DCS или конфиг-менеджмент, чтобы файл и память не расходились незаметно.
 
+  Полезные команды.
+  SELECT name, setting, pending_restart, source FROM pg_settings WHERE name = 'shared_buffers'; — покажет старое значение в памяти, pending_restart = true и источник postgresql.auto.conf.
+  SELECT name, setting, pending_restart FROM pg_settings WHERE pending_restart; — перечислит все параметры, которые ждут рестарта, а не только shared_buffers.
+  SHOW shared_buffers; — покажет действующий объём из памяти, который ещё не изменился.
+  ALTER SYSTEM RESET shared_buffers; SELECT pg_reload_conf(); — снимет ожидающее изменение без рестарта; так откатывают ошибочную правку, а для применения вместо сброса нужен рестарт узла.
+
 inject:
   - type: shell
     target: primary

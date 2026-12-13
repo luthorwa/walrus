@@ -9,6 +9,14 @@ solution: |
   Как исправить. Вызовите page_after для времени 10:00 и id 1 и сравните результат с прямым SELECT по таблице. Перепишите условие на сравнение пары: (i.created_at, i.id) > (p_time, p_id), сохранив ORDER BY i.created_at, i.id и LIMIT. Индекс items_cursor_idx уже покрывает оба столбца, поэтому план останется индексным. После правки та же страница должна вернуть id 2 и 3.
 
   Как не допустить. Добавьте тест с дубликатами в ключе сортировки: он ловит потерю строк сразу. Держите правило, что любой keyset-курсор включает уникальный tie-breaker. Проверяйте, что все параметры функции-курсора реально участвуют в условии.
+
+  Полезные команды.
+  SELECT * FROM walrus_30_cursor_tie.page_after(TIMESTAMPTZ '2026-03-01 10:00+00', 1); — вернёт только id 3, тогда как ожидается пара 2 и 3.
+  SELECT id, created_at FROM walrus_30_cursor_tie.items ORDER BY created_at, id; — эталонный порядок по паре столбцов, с которым сравнивается выдача функции.
+  SELECT pg_get_functiondef('walrus_30_cursor_tie.page_after(timestamptz,integer)'::regprocedure); — покажет условие created_at > p_time и неиспользуемый параметр p_id.
+  CREATE OR REPLACE FUNCTION walrus_30_cursor_tie.page_after(p_time timestamptz, p_id int)
+  RETURNS TABLE(id int) LANGUAGE sql STABLE AS $f$ SELECT i.id FROM walrus_30_cursor_tie.items i
+  WHERE (i.created_at, i.id) > (p_time, p_id) ORDER BY i.created_at, i.id LIMIT 2 $f$; — заменит сравнение на пару полей; индекс items_cursor_idx продолжит обслуживать план.
 inject:
 - type: sql
   target: primary

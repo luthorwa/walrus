@@ -9,6 +9,12 @@ solution: |
   Как исправить. Приводите к numeric до деления: CREATE OR REPLACE VIEW walrus_lab_money_math.report AS SELECT sum(amount_kopecks)::numeric / 100 AS amount_rub FROM walrus_lab_money_math.payments; После этого сверьте результат с независимым расчётом суммы и проверьте значения на данных, где сумма не делится на 100 нацело.
 
   Как не допустить. Храните денежные суммы в целых копейках и выполняйте округление только в одной точке отчётности, явно указывая тип. Добавьте тест на сумму с ненулевым остатком и проверяйте, что отчёт не использует целочисленное деление там, где нужны дробные рубли.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_lab_money_math.report'::regclass); — покажет деление sum(amount_kopecks) / 100 до приведения к numeric.
+  SELECT sum(amount_kopecks) AS kopecks, sum(amount_kopecks)::numeric / 100 AS rubles FROM walrus_lab_money_math.payments; — даст 449 и 4.49 как эталон для сверки с отчётом.
+  SELECT amount_rub, pg_typeof(amount_rub) FROM walrus_lab_money_math.report; — покажет усечённые 4 и тип numeric, который уже не восстанавливает отрезанные копейки.
+  CREATE OR REPLACE VIEW walrus_lab_money_math.report AS SELECT sum(amount_kopecks)::numeric / 100 AS amount_rub FROM walrus_lab_money_math.payments; — вернёт 4.49, потому что приведение выполняется до деления.
 inject:
 - type: sql
   target: primary

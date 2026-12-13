@@ -9,6 +9,11 @@ solution: |
   Как исправить. Проверьте confdeltype в pg_constraint для payments_account_fk: c означает CASCADE, r означает RESTRICT, n означает SET NULL. Замените действие, пересоздав ограничение: удалите его и добавьте то же имя с ON DELETE RESTRICT. Убедитесь, что после этого удаление аккаунта с платежами отклоняется, а удаление без платежей проходит. Если платежи нужно сохранять при удалении аккаунта, рассмотрите ON DELETE SET NULL и nullable-столбец.
 
   Как не допустить. Выбирайте ON DELETE осознанно: CASCADE подходит для подчинённых данных, но не для финансовых и аудиторских записей. Согласуйте политику с требованиями хранения и проверяйте её на ревью миграций. Добавьте тест, который удаляет родителя и ожидает ошибку либо сохранение истории.
+
+  Полезные команды.
+  SELECT conname, confdeltype, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'walrus_lab_delete_rule.payments'::regclass AND contype = 'f'; — покажет действие ON DELETE у payments_account_fk, где c означает CASCADE, а r означает RESTRICT.
+  SELECT p.id, p.account_id FROM walrus_lab_delete_rule.payments p LEFT JOIN walrus_lab_delete_rule.accounts a ON a.id = p.account_id WHERE a.id IS NULL; — покажет платежи, оставшиеся без аккаунта после каскадного удаления.
+  ALTER TABLE walrus_lab_delete_rule.payments DROP CONSTRAINT payments_account_fk, ADD CONSTRAINT payments_account_fk FOREIGN KEY (account_id) REFERENCES walrus_lab_delete_rule.accounts(id) ON DELETE RESTRICT; — заменит каскад на запрет удаления аккаунта с платежами; применяйте, когда история должна сохраняться.
 inject:
 - type: sql
   target: primary

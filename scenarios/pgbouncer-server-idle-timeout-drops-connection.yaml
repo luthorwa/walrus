@@ -29,6 +29,12 @@ solution: |
 
   Как не допустить. Для transaction pooling зафиксируйте правило: никакого session-scoped состояния между транзакциями, временные данные — в реальных таблицах или в одной транзакции. Согласуйте server_idle_timeout и client_idle_timeout с профилем нагрузки и проверяйте приложение тестом с паузой длиннее таймаута.
 
+  Полезные команды.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CONFIG" — строки server_idle_timeout = 2 и pool_mode = transaction показывают, почему простаивающее серверное соединение закрывается.
+  SELECT pg_backend_pid(); — выполните в одной psql-сессии до и после паузы: разные pid означают, что соединение сменилось и TEMP TABLE исчезла.
+  printf "CREATE TEMP TABLE walrus_pgb_idle_demo(x int);\n\\! sleep 5\nSELECT count(*) FROM walrus_pgb_idle_demo;\n" | psql -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres -f - — воспроизведёт relation ... does not exist после пятисекундной паузы.
+  sed -i 's/^server_idle_timeout = .*/server_idle_timeout = 60/' /etc/pgbouncer/pgbouncer.ini — вернёт таймаут 60 с; выполнять в контейнере walrus-pgbouncer, затем chown postgres:postgres, chmod 0640 и RELOAD в admin console.
+
 inject:
   - type: shell
     target: pgbouncer

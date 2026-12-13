@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверьте правую часть на NULL: SELECT ... FROM blocked WHERE job_id IS NULL. Перепишите представление на коррелированный NOT EXISTS, который не зависит от NULL. Убедитесь, что pending возвращает задачу 1 и не содержит задачу 2. Заодно решите, должна ли таблица блокировок вообще допускать NULL.
 
   Как не допустить. Объявите job_id в blocked как NOT NULL, если пропуск не имеет смысла. По умолчанию используйте NOT EXISTS для анти-джойнов. Добавьте тест с NULL в правой таблице, чтобы ловить эту ловушку заранее.
+
+  Полезные команды.
+  SELECT id FROM walrus_lab_nullable_anti.jobs WHERE id NOT IN (SELECT job_id FROM walrus_lab_nullable_anti.blocked); — вернёт пустой результат, хотя ожидается задача 1.
+  SELECT job_id FROM walrus_lab_nullable_anti.blocked WHERE job_id IS NULL; — покажет NULL-строку, которая обнуляет сравнение NOT IN.
+  SELECT j.id FROM walrus_lab_nullable_anti.jobs j WHERE NOT EXISTS (SELECT 1 FROM walrus_lab_nullable_anti.blocked b WHERE b.job_id = j.id); — эталонная очередь: задача 1 без NULL-ловушки.
+  CREATE OR REPLACE VIEW walrus_lab_nullable_anti.pending AS SELECT j.id FROM walrus_lab_nullable_anti.jobs j WHERE NOT EXISTS (SELECT 1 FROM walrus_lab_nullable_anti.blocked b WHERE b.job_id = j.id); — заменит NOT IN на анти-джойн; после этого pending вернёт задачу 1.
 inject:
 - type: sql
   target: primary

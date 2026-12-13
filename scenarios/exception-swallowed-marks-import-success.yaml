@@ -9,6 +9,12 @@ solution: |
   Как исправить. Начните с pg_get_functiondef и проверьте, что именно попадает в блок BEGIN с EXCEPTION, а что остаётся снаружи. Перенесите вставку статуса внутрь защищённого блока и в обработчике unique_violation записывайте failed, а не NULL. Проверьте результат вызовом функции на заведомо плохой пачке: строка status должна получить failed, а target остаться без дублей. Убедитесь, что сообщение об ошибке сохраняется в журнале, чтобы сбой не исчезал молча.
 
   Как не допустить. Не глотайте исключения: любое WHEN должно либо записывать провал, либо пробрасывать ошибку наверх. Держите загрузку данных и фиксацию статуса в одной транзакции, чтобы статус не мог разойтись с содержимым target. Добавьте тест на дубликат и проверку, что при сбое статус равен failed.
+
+  Полезные команды.
+  SELECT pg_get_functiondef('walrus_30_import_status.apply(int)'::regprocedure); — покажет, что вставка статуса done стоит вне блока с EXCEPTION.
+  SELECT * FROM walrus_30_import_status.status; — покажет, какие пачки помечены done, включая ошибочную.
+  SELECT walrus_30_import_status.misreports(); — вернёт false, когда apply перестанет отмечать сбойную пачку успехом.
+  CREATE OR REPLACE FUNCTION walrus_30_import_status.apply(p_batch int) RETURNS void LANGUAGE plpgsql AS $f$ BEGIN BEGIN INSERT INTO walrus_30_import_status.target VALUES (1),(1); INSERT INTO walrus_30_import_status.status VALUES(p_batch,'done'); EXCEPTION WHEN unique_violation THEN INSERT INTO walrus_30_import_status.status VALUES(p_batch,'failed'); END; END; $f$; — перенесёт запись статуса внутрь защищённого блока и заменит NULL на failed; применяйте вместе с исправлением кода импортёра.
 inject:
 - type: sql
   target: primary

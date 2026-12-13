@@ -9,6 +9,11 @@ solution: |
   Как исправить. Посмотрите план EXPLAIN (ANALYZE) DELETE FROM customers WHERE id = ... либо запроса SELECT 1 FROM orders WHERE customer_id = ... и убедитесь, что используется Seq Scan. Проверьте индексы через pg_index и pg_attribute: нужен btree с customer_id ведущим столбцом. Создайте его командой CREATE INDEX CONCURRENTLY orders_customer_idx ON walrus_lab_fk_lookup.orders (customer_id), вне транзакции, чтобы не блокировать запись. На малой таблице планировщик может выбрать Seq Scan и с индексом, поэтому проверяйте на объёме или временно отключите enable_seqscan.
 
   Как не допустить. Создавайте индекс на дочерние столбцы вместе с каждым внешним ключом в той же миграции. Проверяйте каталог на внешние ключи без поддерживающего индекса регулярным запросом. Учитывайте, что индекс нужен не только для SELECT, но и для каскадных действий и проверок целостности.
+
+  Полезные команды.
+  SELECT indexrelid::regclass, indkey FROM pg_index WHERE indrelid = 'walrus_lab_fk_lookup.orders'::regclass; — покажет, есть ли индекс, у которого customer_id стоит ведущим столбцом.
+  EXPLAIN (ANALYZE) SELECT 1 FROM walrus_lab_fk_lookup.orders WHERE customer_id = 2001; — покажет Seq Scan по orders до появления индекса.
+  CREATE INDEX CONCURRENTLY orders_customer_idx ON walrus_lab_fk_lookup.orders (customer_id); — ускорит проверки внешнего ключа и каскадные действия; CONCURRENTLY не блокирует запись.
 inject:
 - type: sql
   target: primary

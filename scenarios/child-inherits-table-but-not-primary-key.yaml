@@ -9,6 +9,12 @@ solution: |
   Как исправить. Найдите дубли запросом SELECT id, count(*) FROM ONLY walrus_30_inherit_pk.legacy_child GROUP BY id HAVING count(*) > 1 и оставьте каноническую строку, удалив запись с label 'duplicate'. Затем добавьте локальный первичный ключ: ALTER TABLE walrus_30_inherit_pk.legacy_child ADD PRIMARY KEY (id); Проверьте, что ограничение есть в pg_constraint для дочерней таблицы и что повторная вставка дубликата отклоняется.
 
   Как не допустить. Помните, что наследование не переносит ограничения, и описывайте дочерние таблицы вместе с нужными ключами в миграции. Проверяйте pg_constraint для каждой таблицы дерева и покрывайте вставку дубликатов тестом, который ожидает ошибку уникальности.
+
+  Полезные команды.
+  SELECT id, count(*) FROM ONLY walrus_30_inherit_pk.legacy_child GROUP BY id HAVING count(*) > 1; — найдёт дубль id = 1, который родительский PK не отсекает.
+  SELECT conname, contype, conkey FROM pg_constraint WHERE conrelid = 'walrus_30_inherit_pk.legacy_child'::regclass; — покажет, что локального первичного ключа у дочерней таблицы нет.
+  DELETE FROM ONLY walrus_30_inherit_pk.legacy_child WHERE id = 1 AND label = 'duplicate'; — уберёт лишнюю строку, иначе добавление ключа упадёт на дубликате.
+  ALTER TABLE walrus_30_inherit_pk.legacy_child ADD PRIMARY KEY (id); — заведёт локальный PK и заставит повторную вставку дубликата падать с ошибкой уникальности.
 inject:
 - type: sql
   target: primary

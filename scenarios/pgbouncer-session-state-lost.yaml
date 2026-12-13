@@ -25,6 +25,12 @@ solution: |
 
   Как не допустить. Зафиксируйте в гайде по работе с пулом, что transaction pooling запрещает рассчитывать на SET, TEMP TABLE и PREPARE между транзакциями. В тестах приложения прогоняйте сценарий с конкурирующими клиентами, а не одним соединением, иначе ошибка маскируется переиспользованием того же backend.
 
+  Полезные команды.
+  SELECT probe, observed_rows, backend_pid, checked_at FROM walrus_pgb_session_events; — покажет, что проба tenant-a записала observed_rows = 0, хотя в walrus_pgb_tenant_data строка есть.
+  SELECT current_setting('walrus.tenant', true); — покажет, виден ли tenant в текущей серверной сессии: пустое значение означает, что SET остался на другом backend.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW POOLS" — в строке postgres/walrus_admin колонка pool_mode = transaction объясняет, почему SET не переживает COMMIT.
+  BEGIN; SET LOCAL walrus.tenant = 'tenant-a'; SELECT * FROM walrus_pgb_tenant_view; COMMIT; — правильный шаблон: SET LOCAL и запрос в одной транзакции.
+
 inject:
   - type: shell
     target: pgbouncer

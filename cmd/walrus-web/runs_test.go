@@ -114,6 +114,33 @@ func (webTestAdapter) Check(_ context.Context, _ scenario.Detect) (string, error
 	return "1", nil
 }
 
+func TestRunManagerStartRandomFilters(t *testing.T) {
+	srv := newTestServer(t)
+	m := newRunManager(context.Background(), runner.Options{
+		ScenariosDir: srv.cfg.ScenariosDir,
+		Store:        srv.store,
+		Adapter:      webTestAdapter{},
+	}, srv.hub)
+
+	c := &wsClient{send: make(chan []byte, 1024), done: make(chan struct{})}
+	srv.hub.add(c)
+
+	if err := m.Start("random", []string{"junior", "Ops"}, nil); err != nil {
+		t.Fatalf("Start random junior Ops: %v", err)
+	}
+	ref, ok := m.Current()
+	if !ok || ref.ID != 1 {
+		t.Fatalf("Current = %+v, %v; ожидался сценарий id 1", ref, ok)
+	}
+	if err := m.SendLine("giveup"); err != nil {
+		t.Fatalf("SendLine: %v", err)
+	}
+	m.Wait()
+	if m.Active() {
+		t.Fatal("после Wait активный прогон должен исчезнуть")
+	}
+}
+
 // TestRunManagerStartLifecycle проходит полный путь веб-прогона без Docker:
 // загрузка сценария, запрет второго прогона, ввод giveup через общий stdin,
 // завершение и снятие активной сессии.
@@ -130,14 +157,14 @@ func TestRunManagerStartLifecycle(t *testing.T) {
 	c := &wsClient{send: make(chan []byte, 1024), done: make(chan struct{})}
 	srv.hub.add(c)
 
-	if err := m.Start("999"); err == nil {
+	if err := m.Start("999", nil, nil); err == nil {
 		t.Fatal("несуществующий сценарий должен давать ошибку")
 	}
 	if m.Active() {
 		t.Fatal("неудачный Start не должен оставлять активный прогон")
 	}
 
-	if err := m.Start("1"); err != nil {
+	if err := m.Start("1", nil, nil); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if !m.Active() {
@@ -148,7 +175,7 @@ func TestRunManagerStartLifecycle(t *testing.T) {
 		t.Fatalf("Current = %+v, %v", ref, ok)
 	}
 
-	if err := m.Start("2"); !errors.Is(err, errRunActive) {
+	if err := m.Start("2", nil, nil); !errors.Is(err, errRunActive) {
 		t.Fatalf("второй Start = %v, ожидался errRunActive", err)
 	}
 

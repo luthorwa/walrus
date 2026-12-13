@@ -9,6 +9,11 @@ solution: |
   Как исправить. Запустить EXPLAIN (ANALYZE) для того же запроса и посмотреть Sort Method и Sort Space Type у узла Sort. Поднять work_mem для конкретной функции, например ALTER FUNCTION walrus_lab_temp_sort.sort_report() SET work_mem TO '8MB', и повторить план: Sort Space Type должен стать Memory, а время — уменьшиться.
 
   Как не допустить. Не выставлять минимальный work_mem всему кластеру ради экономии памяти, а настраивать его точечно для аналитических задач. Следить за pg_stat_database.temp_bytes и temp_files и проверять планы тяжёлых отчётов на репрезентативном объёме данных.
+
+  Полезные команды.
+  SELECT walrus_lab_temp_sort.sort_report() #>> '{0,Plan,Sort Space Type}'; — покажет тип пространства сортировки; Disk означает сброс во временные файлы.
+  ALTER FUNCTION walrus_lab_temp_sort.sort_report() SET work_mem TO '8MB'; — поднимет лимит памяти только для этой функции, чтобы сортировка шла в памяти без временных файлов.
+  SELECT temp_bytes, temp_files FROM pg_stat_database WHERE datname = current_database(); — покажет накопленный объём временных файлов и их число по текущей базе.
 inject:
 - type: sql
   target: primary

@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверьте связь через SELECT * FROM pg_inherits WHERE inhrelid = 'walrus_30_detached.events_feb'::regclass, а границы — по CHECK-ограничению event_month. Убедитесь, что данные не пересекаются с существующей секцией января, и присоедините таблицу без копирования: ALTER TABLE walrus_30_detached.events ATTACH PARTITION walrus_30_detached.events_feb FOR VALUES FROM (2) TO (3). ATTACH проверит ограничение и при необходимости просканирует таблицу, поэтому на большом объёме берите блокировку осознанно. После этого SELECT count(*) по events должен включить февральскую строку.
 
   Как не допустить. Восстанавливайте секцию сразу в той же миграции, где её отцепляли, и не оставляйте DETACH без последующего ATTACH или DROP. Добавьте проверку, что каждая таблица с суффиксом месяца присутствует в pg_inherits. В тестах сверяйте количество строк родителя с суммой по секциям.
+
+  Полезные команды.
+  SELECT inhrelid::regclass, inhparent::regclass FROM pg_inherits WHERE inhparent = 'walrus_30_detached.events'::regclass; — покажет, какие секции сейчас присоединены к родителю, и подтвердит отсутствие events_feb.
+  SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'walrus_30_detached.events_feb'::regclass AND contype = 'c'; — покажет CHECK по event_month, с которым нужно согласовать границы секции.
+  SELECT count(*) FROM walrus_30_detached.events; — покажет, входят ли строки events_feb в отчёт по родителю до и после исправления.
+  ALTER TABLE walrus_30_detached.events ATTACH PARTITION walrus_30_detached.events_feb FOR VALUES FROM (2) TO (3); — присоединит февральскую таблицу без копирования строк; применяйте после сверки границ.
 inject:
 - type: sql
   target: primary

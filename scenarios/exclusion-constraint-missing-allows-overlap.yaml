@@ -9,6 +9,11 @@ solution: |
   Как исправить. Найдите пересекающиеся пары запросом с join по условию a.slot && b.slot и a.id < b.id. Удалите или перенесите конфликтующую бронь, потому что существующую строку нельзя накрыть ограничением. Затем добавьте EXCLUDE USING gist (slot WITH &&) с именем bookings_no_overlap; для tsrange достаточно встроенного gist-оператора пересечения. Проверьте, что повторная вставка пересекающегося слота теперь отклоняется, а стыкующиеся границы 10:00 проходят.
 
   Как не допустить. Описывайте инвариант в схеме, а не только в коде приложения: пересечения, уникальность и диапазоны должны быть ограничениями. Добавляйте ограничение до появления конфликтных данных или сразу после очистки. В тестах проверяйте вставку пересекающегося слота и допустимость стыкующихся границ.
+
+  Полезные команды.
+  SELECT conname, contype, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'walrus_lab_range_overlap.bookings'::regclass; — покажет, какие ограничения уже есть и нет ли среди них EXCLUDE.
+  SELECT a.id, b.id FROM walrus_lab_range_overlap.bookings a JOIN walrus_lab_range_overlap.bookings b ON a.id < b.id AND a.slot && b.slot; — покажет пересекающиеся пары броней, включая слоты 09:00–10:00 и 09:30–10:30.
+  ALTER TABLE walrus_lab_range_overlap.bookings ADD CONSTRAINT bookings_no_overlap EXCLUDE USING gist (slot WITH &&); — запретит пересечения диапазонов; добавляйте после удаления конфликтующей брони id=2.
 inject:
 - type: sql
   target: primary

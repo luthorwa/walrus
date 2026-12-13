@@ -9,6 +9,13 @@ solution: |
   Как исправить. Сравните final_state с реальной последней записью по ORDER BY seq DESC LIMIT 1 и убедитесь, что расхождение есть у ранних строк. Расширьте кадр явно: ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING. Если нужен один финальный статус на тикет, подойдёт DISTINCT ON (ticket_id) с сортировкой по seq DESC. После CREATE OR REPLACE VIEW проверьте, что у всех строк тикета 1 final_state равен closed.
 
   Как не допустить. Всегда указывайте рамку окна явно, если используете last_value, first_value или агрегат, которому нужна вся секция. Покройте представление тестом на тикет с тремя и более состояниями: кадр по умолчанию даёт верный ответ только на последней строке, и такой тест ловит ошибку сразу.
+
+  Полезные команды.
+  SELECT ticket_id, seq, state FROM walrus_30_window_last.history ORDER BY ticket_id, seq; — покажет историю: у тикета 1 последним записан closed, у тикета 2 всего одна строка.
+  SELECT ticket_id, seq, state, final_state FROM walrus_30_window_last.states ORDER BY ticket_id, seq; — покажет расхождение: final_state повторяет state на всех строках, кроме последней.
+  CREATE OR REPLACE VIEW walrus_30_window_last.states AS SELECT ticket_id, seq,
+    last_value(state) OVER (PARTITION BY ticket_id ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS final_state
+    FROM walrus_30_window_last.history; — расширит кадр до всей секции, и final_state станет closed у всех строк тикета 1.
 inject:
 - type: sql
   target: primary

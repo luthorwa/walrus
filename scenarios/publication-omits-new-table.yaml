@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравнить pg_publication_tables с ожидаемым списком таблиц релиза и добавить недостающую: ALTER PUBLICATION walrus_lab_pub_table_pub ADD TABLE walrus_lab_pub_table.returns. На подписчике проверить наличие таблицы и при необходимости обновить подписку через ALTER SUBSCRIPTION ... REFRESH PUBLICATION. Затем вставить строку в returns и убедиться, что она появилась у подписчика.
 
   Как не допустить. Там, где это допустимо, использовать публикацию FOR ALL TABLES. Иначе добавлять таблицу в публикацию в той же миграции, что и создаёт таблицу, и после релиза сверять pg_publication_tables с перечнем таблиц, которые обязаны реплицироваться.
+
+  Полезные команды.
+  SELECT schemaname, tablename FROM pg_publication_tables WHERE pubname = 'walrus_lab_pub_table_pub'; — покажет фактический список таблиц публикации; returns в нём отсутствует.
+  ALTER PUBLICATION walrus_lab_pub_table_pub ADD TABLE walrus_lab_pub_table.returns; — добавит таблицу возвратов, после чего её изменения начнут уходить подписчику.
+  INSERT INTO walrus_lab_pub_table.returns VALUES (2); — проверит, что новая строка возврата теперь попадает в поток логической репликации.
 inject:
 - type: sql
   target: primary

@@ -3,18 +3,18 @@
 
   const CATEGORY_META = {
     "ops-incident": {
-      label: "OPS INCIDENT",
-      chip: "Ops Incidents",
+      label: "OPS",
+      chip: "Ops",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"></polyline></svg>'
     },
     "sql-correctness": {
-      label: "SQL CORRECTNESS",
-      chip: "SQL Correctness",
+      label: "SQL",
+      chip: "SQL",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"></path></svg>'
     },
     "connection-pooling": {
-      label: "CONNECTION POOLING",
-      chip: "Connection Pooling",
+      label: "POOLING",
+      chip: "Pooling",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="4" rx="1"></rect><rect x="4" y="10" width="16" height="4" rx="1"></rect><rect x="4" y="16" width="16" height="4" rx="1"></rect></svg>'
     }
   };
@@ -45,6 +45,7 @@
     allTotal: 0,
     category: "all",
     grade: "all",
+    status: "all",
     query: "",
     card: null,
     selectedID: null,
@@ -66,8 +67,11 @@
     search: document.getElementById("search-input"),
     chips: document.getElementById("chips-row"),
     gradeChips: document.getElementById("grade-chips-row"),
+    statusChips: document.getElementById("status-chips-row"),
+    randomBtn: document.getElementById("random-scenario-btn"),
     scenarioList: document.getElementById("scenario-list"),
     nodePills: document.getElementById("node-pills"),
+    poolPill: document.getElementById("pool-pill"),
     connStatus: document.getElementById("conn-status"),
     brand: document.getElementById("brand-home"),
 
@@ -271,13 +275,38 @@
         if (!state.allTotal) state.allTotal = data.total || 0;
         renderCategories();
         renderGrades();
+        renderStatus();
         renderStats();
         renderScenarioList();
+        updateRandomButton();
       })
       .catch((err) => {
+        state.scenarios = [];
+        renderStatus();
+        updateRandomButton();
         el.scenarioList.innerHTML =
           '<div class="rail-empty">Не удалось загрузить сценарии: ' + escapeHtml(err.message) + "</div>";
       });
+  }
+
+  // Кнопка случайного запуска работает по текущей выборке: категория,
+  // уровень и поиск уже применены сервером. Без фильтров текст короче.
+  function hasActiveFilters() {
+    return (
+      (state.category && state.category !== "all") ||
+      (state.grade && state.grade !== "all") ||
+      (state.status && state.status !== "all") ||
+      !!state.query
+    );
+  }
+
+  function updateRandomButton() {
+    if (!el.randomBtn) return;
+    el.randomBtn.textContent = hasActiveFilters()
+      ? "Случайный сценарий с фильтрами"
+      : "Случайный сценарий";
+    el.randomBtn.disabled =
+      state.active || state.runStarting || state.cancelling || visibleScenarios().length === 0;
   }
 
   function renderStats() {
@@ -359,13 +388,52 @@
     });
   }
 
+  function scenarioMatchesStatus(sc) {
+    if (state.status === "resolved") return !!sc.best_time;
+    if (state.status === "unresolved") return !sc.best_time;
+    return true;
+  }
+
+  function visibleScenarios() {
+    return sortedScenarios().filter(scenarioMatchesStatus);
+  }
+
+  function renderStatus() {
+    const total = state.scenarios.length;
+    const resolved = state.scenarios.filter((sc) => !!sc.best_time).length;
+    const items = [
+      { value: "all", label: "Все", count: total },
+      { value: "resolved", label: "Решённые", count: resolved },
+      { value: "unresolved", label: "Нерешённые", count: total - resolved },
+    ];
+    el.statusChips.innerHTML = items
+      .map((item) => {
+        const active = state.status === item.value;
+        return (
+          '<button type="button" class="chip status-chip' +
+          (active ? " active" : "") +
+          '" data-status="' +
+          item.value +
+          '" role="tab" aria-selected="' +
+          (active ? "true" : "false") +
+          '"><span>' +
+          escapeHtml(item.label) +
+          '</span><span class="chip-count">' +
+          item.count +
+          "</span></button>"
+        );
+      })
+      .join("");
+  }
+
   function renderScenarioList() {
-    if (!state.scenarios.length) {
+    const scenes = visibleScenarios();
+    if (!scenes.length) {
       el.scenarioList.innerHTML =
-        '<div class="rail-empty">Ничего не найдено. Измените запрос или категорию.</div>';
+        '<div class="rail-empty">Ничего не найдено. Измените запрос или фильтры.</div>';
       return;
     }
-    el.scenarioList.innerHTML = sortedScenarios()
+    el.scenarioList.innerHTML = scenes
       .map((sc) => {
         const selected = state.selectedID === sc.id ? " selected" : "";
         const best = sc.best_time ? formatSeconds(sc.best_time.seconds) : "—";
@@ -966,7 +1034,7 @@
     const text =
       "Walrus · терминал сценария\r\n" +
       "Выберите сценарий слева и нажмите «Запустить сценарий».\r\n" +
-      "Можно ввести вручную: run <id|title> · hint · done · giveup\r\n";
+      "Можно ввести вручную: run <id|title|random> [грейд] [категория] · hint · done · giveup\r\n";
     writeTab(tab, "\x1b[90m" + text + "\x1b[0m");
   }
 
@@ -1568,6 +1636,7 @@
     } else {
       el.runLabel.textContent = "Запустить сценарий";
     }
+    updateRandomButton();
   }
 
   function refreshCard() {
@@ -1632,22 +1701,43 @@
   }
 
   // ── run actions ────────────────────────────────────────────────────────
-  function runScenario() {
-    if (!state.card || state.active || state.runStarting || state.cancelling) return;
+  function runScenario(scenarioID) {
+    const id = Number(scenarioID) || (state.card && state.card.id);
+    if (!id || state.active || state.runStarting || state.cancelling) return;
     const tab = runTab() || createRunTab(true);
     if (!tab) return;
     activateTab(tab);
-    queueRun(tab, "run " + state.card.id);
+    queueRun(tab, "run " + id);
     state.runStarting = true;
     state.cancelling = false;
     updateSessionControls();
-    toast("Запускаю сценарий #" + pad(state.card.id) + "…");
+    toast("Запускаю сценарий #" + pad(id) + "…");
     setTimeout(() => {
       if (!state.active && state.runStarting) {
         state.runStarting = false;
         updateSessionControls();
       }
     }, 15000);
+  }
+
+  // Запуск случайного сценария из текущей выборки. Карточку открываем до
+  // старта, чтобы шапка и вкладка показывали тот же сценарий.
+  function runRandomScenario() {
+    if (state.active || state.runStarting || state.cancelling) {
+      toast("Сначала завершите текущий прогон.");
+      return;
+    }
+    if (!state.scenarios.length) {
+      toast("Нет сценариев с выбранными фильтрами.");
+      return;
+    }
+    const pool = visibleScenarios();
+    if (!pool.length) {
+      toast("Нет сценариев с выбранными фильтрами.");
+      return;
+    }
+    const sc = pool[Math.floor(Math.random() * pool.length)];
+    openScenario(sc.id).then(() => runScenario(sc.id));
   }
 
   function sendCommand(cmd) {
@@ -1693,9 +1783,20 @@
 
   // openNodeTab открывает терминал сразу с psql к выбранному узлу.
   // Команду выполняет walrus внутри вкладки: он сам знает контейнер и порт.
+  // Для pgbouncer это admin-консоль: SHOW POOLS выполняется сразу, чтобы
+  // состояние пула было видно без набора команды.
+  function nodeConnectCommand(name) {
+    if (name === "pgbouncer") {
+      // \x on перед SHOW POOLS: таблица из 17 колонок в 100-колоночном
+      // терминале иначе переносится по буквам. Слэш экранирован для JS.
+      return "walrus connect pgbouncer\n\\x on\nSHOW POOLS;\n";
+    }
+    return "walrus connect " + name + " -- psql -U postgres\n";
+  }
+
   function openNodeTab(name) {
     if (!name) return;
-    const command = "walrus connect " + name + " -- psql -U postgres\n";
+    const command = nodeConnectCommand(name);
     const existing = nodeTab(name);
     if (existing) {
       if (existing.status === "exited" || existing.status === "error") {
@@ -1718,7 +1819,11 @@
     tab.startCommand = command;
     connectShellTab(tab);
     activateTab(tab);
-    toast("Открываю psql к " + name + "…");
+    toast(
+      name === "pgbouncer"
+        ? "Открываю admin-консоль PgBouncer…"
+        : "Открываю psql к " + name + "…"
+    );
   }
 
   function disposeTerminal(tab) {
@@ -1876,6 +1981,7 @@
   // ── events ─────────────────────────────────────────────────────────────
   el.search.addEventListener("input", (event) => {
     state.query = event.target.value.trim();
+    updateRandomButton();
     scheduleCatalog();
   });
 
@@ -1884,6 +1990,7 @@
     if (!chip) return;
     state.category = chip.dataset.cat || "all";
     renderCategories();
+    updateRandomButton();
     loadCatalog();
   });
 
@@ -1892,7 +1999,17 @@
     if (!chip) return;
     state.grade = chip.dataset.grade || "all";
     renderGrades();
+    updateRandomButton();
     loadCatalog();
+  });
+
+  el.statusChips.addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-status]");
+    if (!chip) return;
+    state.status = chip.dataset.status || "all";
+    renderStatus();
+    renderScenarioList();
+    updateRandomButton();
   });
 
   el.scenarioList.addEventListener("click", (event) => {
@@ -1920,7 +2037,8 @@
     link.addEventListener("click", (event) => event.preventDefault());
   });
 
-  el.runBtn.addEventListener("click", runScenario);
+  el.runBtn.addEventListener("click", () => runScenario());
+  el.randomBtn.addEventListener("click", runRandomScenario);
 
   el.copyCli.addEventListener("click", () => {
     if (!state.card) return;
@@ -2109,6 +2227,12 @@
     if (!pill) return;
     openNodeTab(pill.dataset.node);
   });
+
+  // Пилюля pgbouncer живёт рядом, но не внутри #node-pills: тот перерисовывается
+  // по health-таймеру и стёр бы статическую кнопку.
+  if (el.poolPill) {
+    el.poolPill.addEventListener("click", () => openNodeTab("pgbouncer"));
+  }
 
   el.trafficClose.addEventListener("click", () => {
     closeActiveTab().catch(() => {});

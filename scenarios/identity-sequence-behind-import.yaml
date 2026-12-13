@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравните last_value и is_called последовательности с max(id) таблицы, не вызывая nextval. Затем переведите её за пределы данных: SELECT setval(pg_get_serial_sequence('walrus_train_identity.orders','id'), max(id), true) FROM walrus_train_identity.orders. Третий аргумент true означает, что следующее значение будет max(id)+1. Проверьте новой вставкой без id.
 
   Как не допустить. После любого импорта с явными id всегда синхронизируйте последовательность. Делайте это отдельным шагом миграции или в скрипте загрузки. Добавьте тест, который вставляет строку без id сразу после импорта.
+
+  Полезные команды.
+  SELECT last_value, is_called FROM walrus_train_identity.orders_id_seq; — покажет текущее значение последовательности без вызова nextval.
+  SELECT max(id) FROM walrus_train_identity.orders; — покажет верхнюю границу загруженных id, с которой нужно сравнить last_value.
+  SELECT setval(pg_get_serial_sequence('walrus_train_identity.orders','id'), max(id), true) FROM walrus_train_identity.orders; — сдвинет последовательность за max(id), чтобы следующая вставка получила 201; применяйте после импорта с явными id.
 inject:
   - type: sql
     target: primary

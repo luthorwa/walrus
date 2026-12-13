@@ -9,6 +9,11 @@ solution: |
   Как исправить. Убедитесь, что витрина заполнена и уникальный индекс daily_sales_day_uidx на месте. Выполните REFRESH MATERIALIZED VIEW CONCURRENTLY walrus_train_sales.daily, чтобы не блокировать чтение. Сверьте итоги с прямым GROUP BY по orders. Затем настройте регулярное обновление: pg_cron или внешний планировщик.
 
   Как не допустить. Явно документируйте допустимую задержку витрины и обновляйте её по расписанию. Мониторьте свежесть: например, храните время последнего обновления и сравнивайте с потоком заказов. Добавьте алерт, который сверяет витрину с исходной таблицей.
+
+  Полезные команды.
+  SELECT * FROM walrus_train_sales.daily ORDER BY sales_day; — покажет сохранённый снимок: два заказа за 10 января и отсутствие 11 января.
+  SELECT sales_day, count(*) AS order_count, sum(amount_cents) AS revenue_cents FROM walrus_train_sales.orders GROUP BY sales_day ORDER BY sales_day; — актуальные итоги из orders для сверки с витриной.
+  REFRESH MATERIALIZED VIEW CONCURRENTLY walrus_train_sales.daily; — обновит снимок без блокировки чтения; работает благодаря уникальному индексу daily_sales_day_uidx.
 inject:
   - type: sql
     target: primary

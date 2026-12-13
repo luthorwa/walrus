@@ -9,6 +9,12 @@ solution: |
   Как исправить. Сравните вывод pg_get_indexdef для events_tenant_json_idx с выражением из EXPLAIN: у индекса один оператор извлечения, у запроса другой. Создайте индекс по тому же выражению, что и предикат: CREATE INDEX events_tenant_text_idx ON walrus_lab_json_index.events ((payload ->> 'tenant')); выполните ANALYZE и убедитесь, что EXPLAIN перестал показывать Seq Scan. После проверки удалите старый jsonb-индекс, чтобы он не тратил запись.
 
   Как не допустить. Храните определение индекса в той же миграции, что и запросы, которые он обслуживает, и покрывайте пару тестом на план. Зафиксируйте соглашение: выборки по текстовому ключу используют ->>, а containment и GIN-индексы — ->. Периодически ищите неиспользуемые индексы через pg_stat_user_indexes.
+
+  Полезные команды.
+  SELECT pg_get_indexdef('walrus_lab_json_index.events_tenant_json_idx'::regclass); — покажет выражение payload -> 'tenant' с типом jsonb, которое не подходит к text-сравнению.
+  SELECT indexrelid::regclass, pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = 'walrus_lab_json_index.events'::regclass; — перечислит индексы events и покажет отсутствие индекса по payload ->> 'tenant'.
+  EXPLAIN SELECT * FROM walrus_lab_json_index.events WHERE payload ->> 'tenant' = '100'; — покажет Seq Scan до ремонта и Index Scan по events_tenant_text_idx после него.
+  CREATE INDEX events_tenant_text_idx ON walrus_lab_json_index.events ((payload ->> 'tenant')); — создаст индекс по тому же выражению, что и предикат; затем выполните ANALYZE и удалите старый jsonb-индекс.
 inject:
 - type: sql
   target: primary

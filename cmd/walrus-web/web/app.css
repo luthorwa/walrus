@@ -543,6 +543,10 @@ button:disabled {
   margin-bottom: 8px;
 }
 
+.chips-row.status-chips {
+  margin-bottom: 8px;
+}
+
 .grade-dot {
   width: 6px;
   height: 6px;
@@ -898,6 +902,18 @@ button:disabled {
   background: var(--surface-3);
   border-color: var(--border-hover);
   color: var(--text-primary);
+}
+
+/* Кнопка случайного запуска живёт в левой панели под фильтрами. */
+.scenario-rail .rail-random {
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
+  flex-shrink: 0;
+  margin: 0 0 12px;
+  justify-content: center;
+  padding: 0 10px;
+  font-size: 11.5px;
 }
 
 .meta-strip {

@@ -9,6 +9,11 @@ solution: |
   Как исправить. Агрегировать items и payments отдельно по order_id, а затем соединить готовые суммы с orders. Пересоздать представление через CREATE OR REPLACE VIEW с двумя CTE и сравнить результат с независимыми запросами по items и payments для каждого заказа: у заказа 1 должно быть 200 и 200.
 
   Как не допустить. Не смешивать в одном GROUP BY агрегаты из нескольких связей «один ко многим». Проверять отчёты на данных, где у заказа больше одной строки в каждой связи, и держать тест, сравнивающий представление с эталонными суммами.
+
+  Полезные команды.
+  SELECT o.id, count(i.id) AS item_rows, count(p.id) AS payment_rows FROM walrus_lab_fanout.orders o LEFT JOIN walrus_lab_fanout.items i ON i.order_id = o.id LEFT JOIN walrus_lab_fanout.payments p ON p.order_id = o.id GROUP BY o.id; — покажет размножение строк до агрегации: у заказа 1 будет четыре комбинации.
+  SELECT * FROM walrus_lab_fanout.report WHERE id = 1; — покажет завышенные items_cents и payment_cents: 400 и 400 вместо 200 и 200.
+  CREATE OR REPLACE VIEW walrus_lab_fanout.report AS WITH i AS (SELECT order_id, sum(cents) AS total FROM walrus_lab_fanout.items GROUP BY order_id), p AS (SELECT order_id, sum(cents) AS total FROM walrus_lab_fanout.payments GROUP BY order_id) SELECT o.id, coalesce(i.total,0) AS items_cents, coalesce(p.total,0) AS payment_cents FROM walrus_lab_fanout.orders o LEFT JOIN i ON i.order_id=o.id LEFT JOIN p ON p.order_id=o.id; — сведёт каждую связь отдельно и уберёт двойной счёт.
 inject:
 - type: sql
   target: primary

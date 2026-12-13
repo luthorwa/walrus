@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравните ожидаемые изменения с содержимым update_queue и добавьте в представление условие WHERE t.label IS DISTINCT FROM i.label: обычное <> не отберёт строки с NULL. Пересоздайте представление через CREATE OR REPLACE VIEW, затем вызовите apply_batch и проверьте, что обновились только строки id 3 и 4, а число мёртвых кортежей не выросло на все четыре.
 
   Как не допустить. Формулируйте очередь изменений явно через IS DISTINCT FROM и тестируйте её на строках с NULL и с совпадающими значениями. Следите за числом обновлённых строк в логах пакетной задачи: возврат большего count, чем реальных изменений, — ранний признак лишних записей.
+
+  Полезные команды.
+  SELECT q.id, q.label AS incoming_label, t.label AS current_label FROM walrus_lab_noop.update_queue q JOIN walrus_lab_noop.items t USING (id) ORDER BY q.id; — покажет, что в очередь попали id 1 и 2 без реальных изменений.
+  SELECT id FROM walrus_lab_noop.incoming i JOIN walrus_lab_noop.items t USING (id) WHERE t.label IS DISTINCT FROM i.label ORDER BY id; — покажет ожидаемый набор изменений: только id 3 и 4.
+  CREATE OR REPLACE VIEW walrus_lab_noop.update_queue AS SELECT i.id, i.label FROM walrus_lab_noop.incoming i JOIN walrus_lab_noop.items t USING (id) WHERE t.label IS DISTINCT FROM i.label; — уберёт no-op строки, и apply_batch вернёт 2 вместо 4.
 inject:
 - type: sql
   target: primary

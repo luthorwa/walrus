@@ -9,6 +9,11 @@ solution: |
   Как исправить. Посмотреть определение представления через pg_get_viewdef и убедиться, что там UNION, а не UNION ALL. Понять, что уникальность платежа определяется id, а не парой day и cents. Заменить UNION на UNION ALL в определении daily через CREATE OR REPLACE VIEW и сверить итог с суммой по web и store отдельно: за 1 февраля должно получиться 1500.
 
   Как не допустить. По умолчанию использовать UNION ALL там, где объединяются факты, и оставлять UNION только для осознанной дедупликации полного набора столбцов. Включать в подзапрос ключ платежа и покрывать отчёт тестом с одинаковыми суммами в один день.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_30_union_all.daily'::regclass, true); — покажет определение представления и наличие UNION вместо UNION ALL.
+  SELECT (SELECT sum(cents) FROM walrus_30_union_all.web WHERE day = '2026-02-01') + (SELECT sum(cents) FROM walrus_30_union_all.store WHERE day = '2026-02-01') AS expected, total FROM walrus_30_union_all.daily WHERE day = '2026-02-01'; — сравнит эталонную сумму 1500 с текущими 500.
+  CREATE OR REPLACE VIEW walrus_30_union_all.daily AS SELECT day, sum(cents) AS total FROM (SELECT day, cents FROM walrus_30_union_all.web UNION ALL SELECT day, cents FROM walrus_30_union_all.store) u GROUP BY day; — заменит UNION на UNION ALL, чтобы одинаковые платежи не схлопывались.
 inject:
 - type: sql
   target: primary

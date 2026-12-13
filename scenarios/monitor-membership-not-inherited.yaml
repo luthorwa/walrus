@@ -9,6 +9,12 @@ solution: |
   Как исправить. Проверьте флаг inherit_option для гранта pg_monitor в pg_auth_members. Перевыдайте членство с наследованием: GRANT pg_monitor TO walrus_train_metrics_reader WITH INHERIT TRUE. Переподключите сборщик и проверьте pg_has_role('walrus_train_metrics_reader', 'pg_read_all_stats', 'USAGE') и число строк в pg_stat_activity.
 
   Как не допустить. Проверяйте действующие права через pg_has_role, а не только наличие членства. Запретите INHERIT FALSE для сервисных ролей и контролируйте это на ревью миграций. Добавьте в CI тест, что сборщик метрик видит чужие сессии.
+
+  Полезные команды.
+  SELECT m.roleid::regrole AS granted_role, m.inherit_option, m.set_option FROM pg_auth_members m WHERE m.member = 'walrus_train_metrics_reader'::regrole; — покажет членство в pg_monitor с inherit_option = false.
+  SELECT pg_has_role('walrus_train_metrics_reader', 'pg_read_all_stats', 'USAGE'); — вернёт false, пока права не наследуются без SET ROLE.
+  GRANT pg_monitor TO walrus_train_metrics_reader WITH INHERIT TRUE; — перевыдаст членство с наследованием; сборщику метрик нужен новый коннект.
+  SELECT count(*) FROM pg_stat_activity; — выполненный под ролью сборщика после переподключения, покажет все сессии, а не только свои.
 inject:
   - type: sql
     target: primary

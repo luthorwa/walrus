@@ -9,6 +9,11 @@ solution: |
   Как исправить. Сравнить результат SELECT под администратором и под ролью walrus_lab_rls_select_client, затем посмотреть pg_policy для таблицы. Создать политику только на чтение для арендатора 42: CREATE POLICY tenant_reader ON walrus_lab_rls_select.documents FOR SELECT TO walrus_lab_rls_select_client USING (tenant_id = 42). Повторить запрос под ролью и убедиться, что видны только её строки.
 
   Как не допустить. Включать RLS и создавать политики одной миграцией, а не по частям. Тестировать доступ под каждой прикладной ролью, включая случаи с чужими строками и с отсутствием строк, и не отключать RLS ради быстрого исправления.
+
+  Полезные команды.
+  SELECT polname, polcmd, polroles, pg_get_expr(polqual, polrelid) FROM pg_policy WHERE polrelid = 'walrus_lab_rls_select.documents'::regclass; — покажет политики таблицы; пустой результат при включённом RLS объясняет ноль строк у роли.
+  CREATE POLICY tenant_reader ON walrus_lab_rls_select.documents FOR SELECT TO walrus_lab_rls_select_client USING (tenant_id = 42); — создаст недостающую политику чтения, открыв роли только строки арендатора 42.
+  SET ROLE walrus_lab_rls_select_client; SELECT count(*) FROM walrus_lab_rls_select.documents; RESET ROLE; — проверит число доступных роли строк; после политики должна быть одна строка арендатора 42.
 inject:
 - type: sql
   target: primary

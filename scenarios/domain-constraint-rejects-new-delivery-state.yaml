@@ -9,6 +9,12 @@ solution: |
   Как исправить. Подтвердите тип и источник ограничения: SELECT atttypid::regtype FROM pg_attribute WHERE attrelid = 'walrus_30_domain_check.deliveries'::regclass AND attname = 'state', затем найдите ограничение в pg_constraint по contypid домена. В одной транзакции удалите старое ограничение через ALTER DOMAIN walrus_30_domain_check.delivery_state DROP CONSTRAINT delivery_state_allowed и добавьте новое с расширенным списком: CHECK (VALUE IN ('queued','sent','returned')). Проверьте приведение cast('returned' AS walrus_30_domain_check.delivery_state) и вставку тестовой строки.
 
   Как не допустить. Храните перечень статусов в одном месте и меняйте домен той же миграцией, что и код, который вводит новое значение. Добавьте в CI тест на приведение каждого статуса из справочника приложения к домену. Перед выкаткой проверяйте, что новые значения не нарушают существующие строки.
+
+  Полезные команды.
+  SELECT atttypid::regtype FROM pg_attribute WHERE attrelid = 'walrus_30_domain_check.deliveries'::regclass AND attname = 'state'; — покажет, что столбец использует домен delivery_state, а не text.
+  SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE contypid = 'walrus_30_domain_check.delivery_state'::regtype; — покажет список допустимых статусов в delivery_state_allowed.
+  SELECT walrus_30_domain_check.accepts_returned(); — вернёт true, когда приведение cast('returned' AS walrus_30_domain_check.delivery_state) перестанет нарушать CHECK.
+  ALTER DOMAIN walrus_30_domain_check.delivery_state DROP CONSTRAINT delivery_state_allowed; ALTER DOMAIN walrus_30_domain_check.delivery_state ADD CONSTRAINT delivery_state_allowed CHECK (VALUE IN ('queued','sent','returned')); — расширит список статусов; применяйте в одной транзакции с кодом, который пишет returned.
 inject:
 - type: sql
   target: primary

@@ -9,6 +9,12 @@ solution: |
   Как исправить. Сравните Plan Rows из EXPLAIN (FORMAT JSON) с фактическим count(*) по тем же условиям. Проверьте, что в pg_statistic_ext нет статистики для пары столбцов, затем создайте её: CREATE STATISTICS walrus_30_ext_stats.metrics_pair (dependencies) ON region, segment FROM walrus_30_ext_stats.metrics. Выполните ANALYZE этой таблицы и повторите EXPLAIN, оценка должна подняться почти до реального значения. На большой таблице создание и ANALYZE выполняйте в окно обслуживания: они читают всю таблицу.
 
   Как не допустить. Заводите статистику зависимостей для пар и групп столбцов, которые часто фильтруются вместе. Включайте ANALYZE после массовых загрузок и в регламент обслуживания. Добавьте тест, сравнивающий оценку плана с фактическим числом строк на репрезентативной выборке.
+
+  Полезные команды.
+  SELECT stxname, stxkeys, stxkind FROM pg_statistic_ext WHERE stxrelid = 'walrus_30_ext_stats.metrics'::regclass; — покажет, есть ли статистика зависимостей по region и segment.
+  EXPLAIN (FORMAT JSON) SELECT * FROM walrus_30_ext_stats.metrics WHERE region=42 AND segment=42; — покажет Plan Rows, который до исправления занижен до единицы.
+  SELECT count(*) FROM walrus_30_ext_stats.metrics WHERE region=42 AND segment=42; — даст фактическое число строк для сверки с оценкой.
+  CREATE STATISTICS walrus_30_ext_stats.metrics_pair (dependencies) ON region, segment FROM walrus_30_ext_stats.metrics; — добавит статистику зависимостей; после неё выполните ANALYZE walrus_30_ext_stats.metrics.
 inject:
 - type: sql
   target: primary

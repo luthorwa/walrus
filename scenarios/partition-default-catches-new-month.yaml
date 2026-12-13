@@ -9,6 +9,11 @@ solution: |
   Как исправить. В одной транзакции возьмите LOCK TABLE events в ACCESS EXCLUSIVE. Сохраните февральские строки во временную таблицу, удалите их из events_other, создайте events_feb FOR VALUES FROM ('2026-02-01') TO ('2026-03-01') и верните строки обратно. Проверьте tableoid для каждой строки и убедитесь, что в DEFAULT больше нет февраля.
 
   Как не допустить. Создавайте секции заранее: pg_partman или собственный скрипт с запасом на месяц. Мониторьте количество строк в DEFAULT-секции. Для растущих по времени таблиц лучше вообще не заводить DEFAULT, чтобы пропуск диапазона падал сразу.
+
+  Полезные команды.
+  SELECT tableoid::regclass AS partition, count(*) FROM walrus_lab_part_route.events GROUP BY 1 ORDER BY 1; — покажет, что февральская строка лежит в events_other.
+  SELECT id, day FROM walrus_lab_part_route.events WHERE tableoid = 'walrus_lab_part_route.events_other'::regclass; — перечислит строки DEFAULT, включая 2026-02-10.
+  CREATE TABLE walrus_lab_part_route.events_feb PARTITION OF walrus_lab_part_route.events FOR VALUES FROM ('2026-02-01') TO ('2026-03-01'); — создаст февральскую секцию; выполняйте в транзакции после переноса строк из events_other под LOCK TABLE.
 inject:
 - type: sql
   target: primary

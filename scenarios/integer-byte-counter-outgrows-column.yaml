@@ -9,6 +9,11 @@ solution: |
   Как исправить. Подтвердите тип через information_schema.columns или pg_attribute и сравните с максимальным размером файлов. Расширьте столбец: ALTER TABLE walrus_30_byte_counter.files ALTER COLUMN bytes TYPE bigint. Для большой рабочей таблицы это переписывает данные и держит блокировку, поэтому планируйте окно обслуживания. Убедитесь, что CHECK bytes>=0 и клиентский код тоже перешли на 64-битные значения.
 
   Как не допустить. Выбирайте bigint для счётчиков байтов, идентификаторов и любых величин, которые могут вырасти. Сверяйте типы в связанных таблицах и в клиенте. Добавьте тест на значение больше 2 ГБ и проверку границ в CHECK.
+
+  Полезные команды.
+  SELECT attname, atttypid::regtype FROM pg_attribute WHERE attrelid = 'walrus_30_byte_counter.files'::regclass AND attname = 'bytes'; — покажет, что счётчик объявлен как integer.
+  SELECT max(bytes) FROM walrus_30_byte_counter.incoming; — покажет размер 3221225472, который files не может принять при 32-битном столбце.
+  ALTER TABLE walrus_30_byte_counter.files ALTER COLUMN bytes TYPE bigint; — расширит счётчик до 64 бит; на большой таблице переписывает данные и требует окна обслуживания.
 inject:
 - type: sql
   target: primary

@@ -9,6 +9,11 @@ solution: |
   Как исправить. Проверить, что уникальность нужна только среди активных строк. Сначала создать частичный уникальный индекс: CREATE UNIQUE INDEX profiles_active_handle_uk ON walrus_lab_soft_unique.profiles(handle) WHERE deleted_at IS NULL. Затем в той же транзакции удалить ограничение profiles_handle_unique и проверить, что повторная вставка handle проходит, а дубль среди активных строк по-прежнему отклоняется.
 
   Как не допустить. При мягком удалении сразу проектировать частичные уникальные индексы и не смешивать их с полными ограничениями на ту же колонку. Зафиксировать это правило в описании схемы и покрыть тестами сценарий «удалили и создали заново».
+
+  Полезные команды.
+  SELECT handle, deleted_at FROM walrus_lab_soft_unique.profiles WHERE handle = 'editor'; — покажет, что строка editor помечена deleted_at и всё ещё занимает handle.
+  BEGIN; CREATE UNIQUE INDEX profiles_active_handle_uk ON walrus_lab_soft_unique.profiles(handle) WHERE deleted_at IS NULL; ALTER TABLE walrus_lab_soft_unique.profiles DROP CONSTRAINT profiles_handle_unique; COMMIT; — заменит полное ограничение частичным индексом, действующим только на активные строки.
+  INSERT INTO walrus_lab_soft_unique.profiles VALUES (3, 'editor', NULL); — проверит, что повторная регистрация handle проходит, когда старая строка мягко удалена.
 inject:
 - type: sql
   target: primary

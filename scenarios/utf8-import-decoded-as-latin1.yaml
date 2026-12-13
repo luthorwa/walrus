@@ -9,6 +9,12 @@ solution: |
   Как исправить. Сверьте исходные байты с ожидаемым текстом через encode(label_bytes,'hex') и убедитесь, что источник действительно UTF-8. Пересоберите значения через convert_from(label_bytes,'UTF8'): сначала представление decoded_input, затем UPDATE labels из него по id. Проверьте, что метка совпала с источником. Не пытайтесь «починить» текст обратным convert_to — исходные байты точнее.
 
   Как не допустить. Фиксируйте кодировку входного канала в ETL-скрипте и в COPY (ENCODING 'UTF8'), а не полагайтесь на настройку клиента по умолчанию. Добавьте проверку, что после импорта строки с не-ASCII символами совпадают с эталоном, и не храните сырые байты без явно указанной кодировки источника.
+
+  Полезные команды.
+  SELECT id, encode(label_bytes,'hex') FROM walrus_30_encoding.raw_import; — покажет исходные байты: 436166c3a9 для id 1 подтверждает UTF-8, а не Latin-1.
+  SELECT t.id, t.label AS current, convert_from(r.label_bytes,'UTF8') AS expected FROM walrus_30_encoding.labels t JOIN walrus_30_encoding.raw_import r USING(id); — покажет испорченное значение рядом с правильным.
+  CREATE OR REPLACE VIEW walrus_30_encoding.decoded_input AS SELECT id, convert_from(label_bytes,'UTF8') AS label FROM walrus_30_encoding.raw_import; — пересоберёт представление с верной кодировкой.
+  UPDATE walrus_30_encoding.labels t SET label = d.label FROM walrus_30_encoding.decoded_input d WHERE t.id = d.id AND t.label IS DISTINCT FROM d.label; — перезапишет только расходящиеся метки из исправленного представления.
 inject:
 - type: sql
   target: primary

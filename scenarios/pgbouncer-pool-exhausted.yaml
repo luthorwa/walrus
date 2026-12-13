@@ -23,6 +23,12 @@ solution: |
 
   Как не допустить. Считайте размер пула от числа одновременных запросов и лимитов PostgreSQL, а не от числа клиентов: transaction pooling позволяет держать много клиентов на малом пуле. Настройте алерты на cl_waiting больше нуля и на рост ошибок query_wait_timeout, а изменения pgbouncer.ini проводите через конфиг-менеджмент, чтобы они не терялись при рестарте контейнера.
 
+  Полезные команды.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW POOLS" — строка postgres/walrus_admin: cl_waiting > 0 при sv_active = 2 показывает, что серверные соединения заняты, а клиенты ждут.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CLIENTS" — перечислит клиентов, которые держат соединения, включая держателей pg_sleep(600).
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres -c "SELECT pid, state, query FROM pg_stat_activity WHERE query LIKE '%walrus_pgb_pool_holder%' AND pid <> pg_backend_pid()" — покажет на primary сессии, которые держат серверные соединения пула.
+  sed -i 's/^default_pool_size = .*/default_pool_size = 20/; s/^reserve_pool_size = .*/reserve_pool_size = 5/' /etc/pgbouncer/pgbouncer.ini — вернёт штатный размер пула и резерв; выполнять в контейнере walrus-pgbouncer, затем chown postgres:postgres, chmod 0640 и RELOAD в admin console.
+
 inject:
   - type: shell
     target: pgbouncer
