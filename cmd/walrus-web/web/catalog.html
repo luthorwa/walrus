@@ -13,20 +13,42 @@
 <body>
 
   <header class="topbar" role="banner">
-    <div class="topbar-left">
-      <a href="/" class="brand" aria-label="Walrus — в консоль">
-        <img class="brand-logo" src="/walrus-logo-dark.svg" alt="Walrus" width="133" height="34">
-      </a>
-      <nav class="topnav" aria-label="Разделы">
-        <a class="topnav-link" href="/">Консоль</a>
-        <a class="topnav-link active" href="/catalog" aria-current="page">Сценарии</a>
-      </nav>
-      <span class="topbar-divider" aria-hidden="true"></span>
-      <span class="cluster-meta">pg-16.4 · local-cluster</span>
+    <div class="topbar-main">
+      <div class="topbar-left">
+        <a href="/" class="brand" aria-label="Walrus — в консоль">
+          <img class="brand-logo" src="/walrus-logo-dark.svg" alt="Walrus" width="133" height="34">
+        </a>
+        <nav class="topnav" aria-label="Разделы">
+          <a class="topnav-link" href="/">Консоль</a>
+          <a class="topnav-link active" href="/catalog" aria-current="page">Сценарии</a>
+        </nav>
+        <span class="topbar-divider" aria-hidden="true"></span>
+        <span class="cluster-meta">pg-16.4 · local-cluster</span>
+      </div>
+      <div class="topbar-right">
+        <span class="conn-status" id="conn-status" aria-live="polite">
+          <span class="dot dot-danger" aria-hidden="true"></span>
+          <span>offline</span>
+        </span>
+      </div>
     </div>
 
-    <div class="topbar-right">
+    <div class="topbar-pills" aria-label="Состояние кластера и быстрые подключения">
       <div class="node-pills" id="node-pills" aria-label="Состояние узлов кластера"></div>
+      <button type="button" class="node-pill" id="patroni-pill" data-node="patroni"
+              title="Patroni: patronictl list на текущем лидере · нажмите, чтобы открыть в терминале"
+              aria-label="Открыть обзор Patroni">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="node-name">patroni</span>
+        <span class="node-role">cluster</span>
+      </button>
+      <button type="button" class="node-pill" id="etcd-pill" data-node="etcd"
+              title="etcd: статус всех трёх членов кластера · нажмите, чтобы открыть в терминале"
+              aria-label="Открыть статус etcd-кластера">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="node-name">etcd</span>
+        <span class="node-role">cluster</span>
+      </button>
       <button type="button" class="node-pill" id="pool-pill" data-node="pgbouncer"
               title="PgBouncer: admin-консоль и SHOW POOLS · нажмите, чтобы открыть в терминале"
               aria-label="Открыть admin-консоль PgBouncer">
@@ -34,11 +56,13 @@
         <span class="node-name">pgbouncer</span>
         <span class="node-role">pool</span>
       </button>
-      <span class="topbar-divider" aria-hidden="true"></span>
-      <span class="conn-status" id="conn-status" aria-live="polite">
-        <span class="dot dot-danger" aria-hidden="true"></span>
-        <span>offline</span>
-      </span>
+      <button type="button" class="node-pill" id="haproxy-pill" data-node="haproxy"
+              title="HAProxy: статус бэкендов primary и replicas · нажмите, чтобы открыть в терминале"
+              aria-label="Открыть статистику HAProxy">
+        <span class="dot dot-accent" aria-hidden="true"></span>
+        <span class="node-name">haproxy</span>
+        <span class="node-role">stats</span>
+      </button>
     </div>
   </header>
 

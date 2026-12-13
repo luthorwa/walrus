@@ -1,0 +1,83 @@
+# Walrus :: сценарий haproxy-primary-healthcheck-broken
+#
+# Инъекция: в конфиге HAProxy health-check бэкенда walrus_primary переводится
+# на несуществующий путь Patroni. HAProxy помечает все серверы primary как DOWN,
+# хотя PostgreSQL и Patroni здоровы.
+# Симптом: pg_isready/psql через HAProxy:5000 не работают, а прямой вход в pgN
+# работает; в stats HAProxy у walrus_primary все server DOWN.
+# Лечение: вернуть конфиг и перезагрузить HAProxy через SIGHUP.
+#
+# Конфиг живёт только до рестарта контейнера: entrypoint рендерит его заново.
+# resolve сначала пытается восстановить бэкап, а если его нет - правит строку
+# обратно, поэтому сценарий идемпотентен.
+
+id: 78
+grade: middle
+category: ops-incident
+title: haproxy-primary-healthcheck-broken
+description: "HAProxy не направляет трафик на primary: в stats у бэкенда walrus_primary все серверы DOWN, pg_isready и psql через порт 5000 не подключаются, хотя PostgreSQL и Patroni напрямую здоровы."
+solution: |
+  Почему возникает. HAProxy определяет primary не по порту PostgreSQL, а по health-check к REST API Patroni: запрос должен попасть на /primary и вернуть 200. В конфиге путь заменён на несуществующий, Patroni отвечает 503, и HAProxy после нескольких неудачных проверок помечает все серверы бэкенда walrus_primary как DOWN. Порт 5000 остаётся без живых бэкендов, при этом 5001 и прямые подключения к pgN продолжают работать.
+
+  Как исправить. Посмотрите stats HAProxy и убедитесь, что у walrus_primary все серверы DOWN, а у walrus_replicas серверы UP. Проверьте строку option httpchk в /etc/haproxy/haproxy.cfg: там должен быть GET /primary. Верните конфиг из бэкапа или исправьте путь, проверьте синтаксис командой haproxy -c и перезагрузите процесс через kill -HUP $(cat /var/lib/haproxy/haproxy.pid). Дождитесь, пока сервер primary снова станет UP и pg_isready через 5000 начнёт отвечать.
+
+  Как не допустить. Держите конфиг HAProxy в конфиг-менеджменте и прогоняйте haproxy -c перед reload. Настройте алерт на DOWN-серверы в бэкенде walrus_primary и на недоступность 5000, а не только на живость PostgreSQL. После ручных правок всегда проверяйте stats и реальный вход через HAProxy, а не только успешный reload.
+
+  Полезные команды.
+  curl -s 'http://127.0.0.1:7000/;csv' | awk -F, '$1=="walrus_primary" && $2 ~ /^pg[0-9]+$/ {print $2, $18}' — покажет UP/DOWN каждого сервера primary-бэкенда.
+  grep -n 'httpchk' /etc/haproxy/haproxy.cfg — покажет, на какой путь Patroni ходит health-check.
+  haproxy -c -q -f /etc/haproxy/haproxy.cfg — проверит конфиг перед перезагрузкой.
+  kill -HUP $(cat /var/lib/haproxy/haproxy.pid) — перезагрузит HAProxy с текущим конфигом без разрыва существующих соединений.
+
+inject:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      cp /etc/haproxy/haproxy.cfg /tmp/haproxy.cfg.bak
+      sed -i 's|^    option httpchk GET /primary$|    option httpchk GET /no-such-path|' /etc/haproxy/haproxy.cfg
+      haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      kill -HUP $(cat /var/lib/haproxy/haproxy.pid)
+
+detect:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      up=$(curl -s 'http://127.0.0.1:7000/;csv' | awk -F, '$1=="walrus_primary" && $2 ~ /^pg[0-9]+$/ && $18=="UP" {n++} END {print n+0}')
+      if [ "$up" -eq 0 ] && ! pg_isready -h 127.0.0.1 -p 5000 -U postgres >/dev/null 2>&1; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Смотри stats HAProxy: curl -s 'http://127.0.0.1:7000/;csv' или страницу 7000. Нужен бэкенд walrus_primary."
+  - "Сравни прямой вход в PostgreSQL через pgN с входом через HAProxy:5000. Если база напрямую отвечает, а 5000 нет — проблема в health-check или маршрутизации HAProxy."
+  - "Проверь option httpchk в /etc/haproxy/haproxy.cfg. Если там не /primary, HAProxy не видит лидера; верни конфиг и сделай reload через kill -HUP."
+
+resolve:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      if [ -f /tmp/haproxy.cfg.bak ]; then
+        cp /tmp/haproxy.cfg.bak /etc/haproxy/haproxy.cfg
+      else
+        sed -i 's|^    option httpchk GET /no-such-path$|    option httpchk GET /primary|' /etc/haproxy/haproxy.cfg
+      fi
+      haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      kill -HUP $(cat /var/lib/haproxy/haproxy.pid)
+      i=0
+      while [ "$i" -lt 20 ]; do
+        up=$(curl -s 'http://127.0.0.1:7000/;csv' | awk -F, '$1=="walrus_primary" && $2 ~ /^pg[0-9]+$/ && $18=="UP" {n++} END {print n+0}')
+        if [ "$up" -ge 1 ] && pg_isready -h 127.0.0.1 -p 5000 -U postgres >/dev/null 2>&1; then
+          echo 'haproxy primary up'
+          exit 0
+        fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo 'haproxy still degraded'
+      exit 0

@@ -18,11 +18,40 @@ type HealthNode struct {
 	LagMB *float64 `json:"lag_mb,omitempty"`
 }
 
+// EtcdHealth - состояние etcd-кластера. Total фиксирован: в стенде три члена,
+// даже если сейчас доступна только часть.
+type EtcdHealth struct {
+	Healthy int    `json:"healthy"`
+	Total   int    `json:"total"`
+	Leader  string `json:"leader,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
 // Health - снимок состояния стенда для /api/cluster/health.
 type Health struct {
 	Healthy bool         `json:"healthy"`
 	Nodes   []HealthNode `json:"nodes"`
+	Etcd    EtcdHealth   `json:"etcd"`
 	Error   string       `json:"error,omitempty"`
+}
+
+const (
+	etcdMemberTotal  = 3
+	etcdHealthCmdTMO = "1s"
+)
+
+// etcdEndpointStatus повторяет нужные поля `etcdctl endpoint status -w json`.
+type etcdEndpointStatus struct {
+	Endpoint string `json:"Endpoint"`
+	Status   struct {
+		Header struct {
+			MemberID uint64 `json:"member_id"`
+		} `json:"header"`
+		Leader           uint64 `json:"leader"`
+		RaftTerm         uint64 `json:"raftTerm"`
+		RaftIndex        uint64 `json:"raftIndex"`
+		RaftAppliedIndex uint64 `json:"raftAppliedIndex"`
+	} `json:"Status"`
 }
 
 // patroniMember повторяет JSON-поля `patronictl list -f json`.
@@ -43,6 +72,8 @@ func ClusterHealth(ctx context.Context, client *docker.Client) (Health, error) {
 		return Health{}, fmt.Errorf("cluster health: docker client не задан")
 	}
 
+	etcd := clusterEtcdHealth(ctx, client)
+
 	var lastErr error
 	for _, container := range []string{"walrus-pg1", "walrus-pg2", "walrus-pg3"} {
 		stdout, stderr, code, err := client.Exec(ctx, container,
@@ -62,13 +93,67 @@ func ClusterHealth(ctx context.Context, client *docker.Client) (Health, error) {
 			lastErr = fmt.Errorf("разбор patronictl list -f json: %w", err)
 			continue
 		}
-		return healthFromMembers(members), nil
+		health := healthFromMembers(members)
+		health.Etcd = etcd
+		return health, nil
 	}
 
 	if lastErr == nil {
 		lastErr = fmt.Errorf("ни один узел кластера недоступен")
 	}
-	return Health{}, lastErr
+	return Health{Etcd: etcd}, lastErr
+}
+
+// clusterEtcdHealth опрашивает все три etcd из dcs1. Ошибка etcd не должна
+// ломать health Patroni: UI покажет, что доступно, а остальное пометит как 0/3.
+func clusterEtcdHealth(ctx context.Context, client *docker.Client) EtcdHealth {
+	health := EtcdHealth{Total: etcdMemberTotal}
+	stdout, _, code, err := client.Exec(ctx, "walrus-dcs1", []string{
+		"etcdctl",
+		"--endpoints=http://dcs1:2379,http://dcs2:2379,http://dcs3:2379",
+		"--command-timeout=" + etcdHealthCmdTMO,
+		"endpoint", "status", "--write-out=json",
+	})
+	if err != nil {
+		health.Error = err.Error()
+		return health
+	}
+
+	health = etcdHealthFromJSON([]byte(stdout))
+	if code != 0 {
+		// stderr etcdctl содержит многострочные JSON-предупреждения. В UI
+		// нужна короткая причина, а не весь лог клиента.
+		switch {
+		case health.Healthy == 0:
+			health.Error = "etcd недоступен"
+		case health.Healthy < health.Total:
+			health.Error = "часть членов etcd не отвечает"
+		default:
+			health.Error = "etcdctl завершился с ошибкой"
+		}
+	}
+	return health
+}
+
+// etcdHealthFromJSON отделён от Docker, чтобы парсинг частичного ответа
+// (один-два живых члена) проверялся юнит-тестами.
+func etcdHealthFromJSON(raw []byte) EtcdHealth {
+	out := EtcdHealth{Total: etcdMemberTotal}
+	var members []etcdEndpointStatus
+	if err := json.Unmarshal(raw, &members); err != nil {
+		out.Error = fmt.Sprintf("разбор etcd endpoint status: %v", err)
+		return out
+	}
+	out.Healthy = len(members)
+	for _, m := range members {
+		if m.Status.Leader != 0 && m.Status.Leader == m.Status.Header.MemberID {
+			out.Leader = m.Endpoint
+		}
+	}
+	if out.Healthy == 0 && out.Error == "" {
+		out.Error = "etcd не вернул ни одного члена"
+	}
+	return out
 }
 
 func healthFromMembers(members []patroniMember) Health {

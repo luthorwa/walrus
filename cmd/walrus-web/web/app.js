@@ -71,7 +71,10 @@
     randomBtn: document.getElementById("random-scenario-btn"),
     scenarioList: document.getElementById("scenario-list"),
     nodePills: document.getElementById("node-pills"),
+    patroniPill: document.getElementById("patroni-pill"),
     poolPill: document.getElementById("pool-pill"),
+    etcdPill: document.getElementById("etcd-pill"),
+    haproxyPill: document.getElementById("haproxy-pill"),
     connStatus: document.getElementById("conn-status"),
     brand: document.getElementById("brand-home"),
 
@@ -654,6 +657,67 @@
       el.metaHealth.textContent = healthText();
       el.metaHealth.className = "meta-item-val " + healthClass();
     }
+
+    renderEtcdHealth(state.health.etcd);
+    renderPatroniHealth(state.health.nodes || []);
+  }
+
+  // Пилюля patroni - зеркало pg1-pg3 по данным patronictl list. Это именно
+  // взгляд Patroni: в maintenance mode он может показывать Leader, когда
+  // PostgreSQL уже остановлен (см. сценарий patroni-paused-failover-blocked).
+  function renderPatroniHealth(nodes) {
+    if (!el.patroniPill) return;
+    const total = 3;
+    const healthy = (nodes || []).filter(nodeIsHealthy).length;
+    const dot = el.patroniPill.querySelector(".dot");
+    const role = el.patroniPill.querySelector(".node-role");
+    if (dot) {
+      dot.className =
+        "dot " +
+        (healthy === total
+          ? "dot-healthy"
+          : healthy > 0
+          ? "dot-warn"
+          : "dot-danger");
+    }
+    if (role) role.textContent = healthy + "/" + total;
+    el.patroniPill.title =
+      "Patroni: " +
+      healthy +
+      "/" +
+      total +
+      " healthy по patronictl list. В maintenance mode список может не видеть остановленный PostgreSQL · нажмите, чтобы открыть";
+  }
+
+  // Пилюля etcd статическая: health API присылает, сколько членов ответило.
+  // Цвет точки и подпись 3/3 обновляются вместе с Patroni-пилюлями.
+  function renderEtcdHealth(etcd) {
+    if (!el.etcdPill) return;
+    const total = Number(etcd && etcd.total) || 3;
+    const healthy = Number(etcd && etcd.healthy) || 0;
+    const dot = el.etcdPill.querySelector(".dot");
+    const role = el.etcdPill.querySelector(".node-role");
+    if (dot) {
+      dot.className =
+        "dot " +
+        (healthy === total && total > 0
+          ? "dot-healthy"
+          : healthy > 0
+          ? "dot-warn"
+          : "dot-danger");
+    }
+    if (role) role.textContent = healthy + "/" + total;
+    const leader = etcd && etcd.leader ? " · leader " + etcd.leader : "";
+    const err = etcd && etcd.error ? " · " + etcd.error : "";
+    el.etcdPill.title =
+      "etcd: " +
+      healthy +
+      "/" +
+      total +
+      " healthy" +
+      leader +
+      err +
+      " · нажмите, чтобы открыть";
   }
 
   function loadHealth() {
@@ -1791,6 +1855,17 @@
       // терминале иначе переносится по буквам. Слэш экранирован для JS.
       return "walrus connect pgbouncer\n\\x on\nSHOW POOLS;\n";
     }
+    if (name === "etcd") {
+      // Псевдо-узел etcd сам печатает статус всех трёх членов и оставляет shell.
+      return "walrus connect etcd\n";
+    }
+    if (name === "patroni") {
+      // Псевдо-узел patroni сам печатает patronictl list и оставляет shell.
+      return "walrus connect patroni\n";
+    }
+    if (name === "haproxy") {
+      return "walrus connect haproxy\n";
+    }
     return "walrus connect " + name + " -- psql -U postgres\n";
   }
 
@@ -1822,6 +1897,12 @@
     toast(
       name === "pgbouncer"
         ? "Открываю admin-консоль PgBouncer…"
+        : name === "etcd"
+        ? "Открываю статус etcd-кластера…"
+        : name === "patroni"
+        ? "Открываю обзор Patroni…"
+        : name === "haproxy"
+        ? "Открываю статистику HAProxy…"
         : "Открываю psql к " + name + "…"
     );
   }
@@ -2232,6 +2313,19 @@
   // по health-таймеру и стёр бы статическую кнопку.
   if (el.poolPill) {
     el.poolPill.addEventListener("click", () => openNodeTab("pgbouncer"));
+  }
+
+  // etcd — обзор всего кластера из одного терминала, а не отдельный узел.
+  if (el.etcdPill) {
+    el.etcdPill.addEventListener("click", () => openNodeTab("etcd"));
+  }
+
+  if (el.patroniPill) {
+    el.patroniPill.addEventListener("click", () => openNodeTab("patroni"));
+  }
+
+  if (el.haproxyPill) {
+    el.haproxyPill.addEventListener("click", () => openNodeTab("haproxy"));
   }
 
   el.trafficClose.addEventListener("click", () => {

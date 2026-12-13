@@ -2,12 +2,15 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -22,9 +25,11 @@ var standNodes = []struct {
 	{"pg1", "walrus-pg1"},
 	{"pg2", "walrus-pg2"},
 	{"pg3", "walrus-pg3"},
-	{"dcs1", "walrus-dcs1"},
+	{"dcs1", dcs1Container},
 	{"dcs2", "walrus-dcs2"},
 	{"dcs3", "walrus-dcs3"},
+	{"etcd", dcs1Container},
+	{"patroni", "walrus-pg1"},
 	{"haproxy", "walrus-haproxy"},
 	{"pgbouncer", pgbouncerContainer},
 	{"web", "walrus-web"},
@@ -33,6 +38,22 @@ var standNodes = []struct {
 // connectShell - команда по умолчанию внутри контейнера. bash есть во всех
 // образах стенда; произвольную команду можно передать после "--".
 const connectShell = "bash"
+
+// dcs1Container - контейнер первого etcd. Псевдо-узел etcd запускает в нём
+// клиент, который опрашивает все три члена кластера сразу.
+const dcs1Container = "walrus-dcs1"
+
+// etcdAlias - псевдо-узел для обзора etcd-кластера. Это не отдельный сервер:
+// команда выполняется в dcs1, но смотрит dcs1, dcs2 и dcs3.
+const etcdAlias = "etcd"
+
+// patroniAlias - псевдо-узел для обзора кластера Patroni. Контейнер выбирается
+// по текущему лидеру, а не фиксируется заранее.
+const patroniAlias = "patroni"
+
+// haproxyAlias - короткое имя единственного контейнера HAProxy. Для него
+// connect по умолчанию печатает компактную сводку бэкендов.
+const haproxyAlias = "haproxy"
 
 // pgbouncerContainer - контейнер пула. Для него connect открывает admin-консоль
 // psql, а не bash: SHOW POOLS/CLIENTS/STATS и RELOAD — основной сценарий работы
@@ -56,25 +77,90 @@ func newConnectCommand(opts *rootOptions) *cobra.Command {
 		Short: "Открыть shell в контейнере стенда",
 		Long: `Открывает интерактивный shell в контейнере стенда.
 
-Узлы: pg1, pg2, pg3, dcs1, dcs2, dcs3, haproxy, pgbouncer, web.
+Узлы: pg1, pg2, pg3, dcs1, dcs2, dcs3, etcd, patroni, haproxy, pgbouncer, web.
 Можно передать полное имя контейнера (walrus-pg1) и команду после "--".
-Для pgbouncer без "--" открывается admin-консоль psql (SHOW POOLS, RELOAD),
-а не bash:
+Перед запуском печатается короткая команда вида
+docker exec -it <контейнер> <команда>; для etcd и patroni это просто bash.
+Для pgbouncer без "--" открывается admin-консоль psql
+(SHOW POOLS, RELOAD), а не bash. Псевдо-узел etcd находит текущего лидера,
+открывает shell в нём и сразу печатает статус всех трёх членов. Псевдо-узел
+patroni находит лидера Patroni и печатает patronictl list. Если лидер
+не определён, обе команды остаются на резервном узле и пишут об этом.
+Shell стартует в каталоге роли: pgN — /var/lib/postgresql, dcsN —
+/var/lib/dcs, pgbouncer — /etc/pgbouncer, haproxy — /etc/haproxy,
+web — /app:
 
   walrus connect pg1
   walrus connect pg1 -- psql -U postgres
   walrus connect pgbouncer
   walrus connect pgbouncer -- bash
-  walrus connect pgbouncer -- psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c 'SHOW POOLS;'`,
+  walrus connect pgbouncer -- psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c 'SHOW POOLS;'
+  walrus connect etcd
+  walrus connect patroni
+  walrus connect dcs1 -- etcdctl endpoint health`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			container, err := resolveStandNode(args[0])
+			container, env, command, err := connectInvocation(args[0], args[1:])
 			if err != nil {
 				return err
 			}
-			return runConnect(cmd.Context(), container, args[1:], opts.in, cmd.OutOrStdout(), opts.errOut)
+			if isEtcdTarget(args[0]) {
+				if dockerPath, lookErr := exec.LookPath("docker"); lookErr == nil {
+					leader, ok := etcdLeaderContainer(cmd.Context(), dockerPath)
+					if ok {
+						container = leader
+						env = connectEnv(container)
+					}
+					if len(args) == 1 {
+						// Команда по умолчанию содержит подсказку о текущем узле.
+						command = connectCommand(args[0], container, ok)
+					}
+				}
+			} else if isPatroniTarget(args[0]) {
+				if dockerPath, lookErr := exec.LookPath("docker"); lookErr == nil {
+					target, ok := patroniConnectContainer(cmd.Context(), dockerPath)
+					if target != "" {
+						container = target
+						env = connectEnv(container)
+					}
+					if len(args) == 1 {
+						command = connectCommand(args[0], container, ok)
+					}
+				}
+			}
+			return runConnect(cmd.Context(), container, env, command,
+				opts.in, cmd.OutOrStdout(), opts.errOut)
 		},
 	}
+}
+
+// connectInvocation собирает всё, что нужно docker exec: контейнер, окружение
+// и команду. Вынесено из RunE, чтобы явная команда после "--" и значения по
+// умолчанию проверялись без запуска Docker.
+func connectInvocation(target string, args []string) (string, []string, []string, error) {
+	container, err := resolveStandNode(target)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	command := args
+	if len(command) == 0 {
+		command = connectCommand(target, container, false)
+	}
+	return container, connectEnv(container), command, nil
+}
+
+// isEtcdTarget - псевдо-узел, а не конкретный контейнер. Только для него
+// ищем текущего лидера: dcs1/2/3 — это явный выбор пользователя.
+func isEtcdTarget(target string) bool {
+	return strings.EqualFold(strings.TrimSpace(target), etcdAlias)
+}
+
+func isPatroniTarget(target string) bool {
+	return strings.EqualFold(strings.TrimSpace(target), patroniAlias)
+}
+
+func isHAProxyTarget(target string) bool {
+	return strings.EqualFold(strings.TrimSpace(target), haproxyAlias)
 }
 
 // resolveStandNode переводит короткое имя узла в имя контейнера. Полное имя
@@ -102,11 +188,50 @@ func resolveStandNode(target string) (string, error) {
 }
 
 // connectCommand выбирает команду по умолчанию. Для pgbouncer это admin-консоль
-// psql с уже подставленными хостом, портом и пользователем; явная команда
-// после "--" всегда важнее.
-func connectCommand(container string, command []string) []string {
-	if len(command) > 0 {
-		return command
+// psql, для etcd — статус всех трёх членов, для patroni — patronictl list.
+// leaderKnown показывает, удалось ли определить лидера: от этого зависит
+// подсказка о текущем узле. Явная команда после "--" всегда важнее.
+func connectCommand(target, container string, leaderKnown bool) []string {
+	if isEtcdTarget(target) {
+		node := strings.TrimPrefix(container, "walrus-")
+		leaderNote := "лидер etcd"
+		if !leaderKnown {
+			leaderNote = "лидер etcd не определён"
+		}
+		return []string{
+			"bash", "-lc",
+			"echo 'ENDPOINT, VERSION, IS_LEADER, IS_LEARNER, TERM, INDEX, APPLIED'; " +
+				"etcdctl --endpoints=http://dcs1:2379,http://dcs2:2379,http://dcs3:2379 " +
+				"--command-timeout=3s endpoint status | cut -d, -f1,3,5-9; " +
+				"echo; echo 'Отдельный узел: exit, затем walrus connect dcs1 (dcs2, dcs3).'; " +
+				"echo; echo 'Сейчас подключен к " + node + " (" + leaderNote + ").'; " +
+				"exec bash",
+		}
+	}
+	if isPatroniTarget(target) {
+		node := strings.TrimPrefix(container, "walrus-")
+		leaderNote := "лидер Patroni"
+		if !leaderKnown {
+			leaderNote = "лидер Patroni не определён"
+		}
+		return []string{
+			"bash", "-c",
+			"echo 'Кластер Patroni:'; timeout 5 patronictl list || true; " +
+				"echo; echo 'Отдельный узел: exit, затем walrus connect pg1 (pg2, pg3).'; " +
+				"echo; echo 'Сейчас подключен к " + node + " (" + leaderNote + ").'; " +
+				"exec bash",
+		}
+	}
+	if isHAProxyTarget(target) {
+		return []string{
+			"bash", "-c",
+			"echo 'HAProxy backends:'; " +
+				"curl -s 'http://127.0.0.1:7000/;csv' | awk -F, '" +
+				"$1==\"walrus_primary\" && $2 ~ /^pg[0-9]+$/ {printf \"primary   %-3s %s\\n\",$2,$18} " +
+				"$1==\"walrus_replicas\" && $2 ~ /^pg[0-9]+$/ {printf \"replicas  %-3s %s\\n\",$2,$18}' ; " +
+				"echo; echo 'Чистая оболочка: exit, затем walrus connect haproxy -- bash.'; " +
+				"exec bash",
+		}
 	}
 	if container == pgbouncerContainer {
 		return []string{
@@ -121,6 +246,170 @@ func connectCommand(container string, command []string) []string {
 		}
 	}
 	return []string{connectShell}
+}
+
+// etcdStatusMember - минимальная часть `etcdctl endpoint status -w json`,
+// нужная, чтобы найти лидера.
+type etcdStatusMember struct {
+	Endpoint string `json:"Endpoint"`
+	Status   struct {
+		Header struct {
+			MemberID uint64 `json:"member_id"`
+		} `json:"header"`
+		Leader uint64 `json:"leader"`
+	} `json:"Status"`
+}
+
+// etcdLeaderContainer ищет текущего лидера etcd и переводит его endpoint в имя
+// контейнера. Если кворума нет или лидер не определён, возвращает false:
+// вызывающий останется на dcs1 и покажет это в подсказке.
+func etcdLeaderContainer(ctx context.Context, dockerPath string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	for _, container := range []string{"walrus-dcs1", "walrus-dcs2", "walrus-dcs3"} {
+		out, _ := exec.CommandContext(ctx, dockerPath,
+			"exec", container, "etcdctl",
+			"--endpoints=http://dcs1:2379,http://dcs2:2379,http://dcs3:2379",
+			"--command-timeout=2s", "endpoint", "status", "--write-out=json").Output()
+		if leader, ok := etcdLeaderFromJSON(out); ok {
+			return leader, true
+		}
+	}
+	return "", false
+}
+
+func etcdLeaderFromJSON(raw []byte) (string, bool) {
+	var members []etcdStatusMember
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return "", false
+	}
+	for _, m := range members {
+		if m.Status.Leader == 0 || m.Status.Leader != m.Status.Header.MemberID {
+			continue
+		}
+		u, err := url.Parse(m.Endpoint)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		return "walrus-" + u.Hostname(), true
+	}
+	return "", false
+}
+
+// patroniListMember - минимальная часть `patronictl list -f json`.
+type patroniListMember struct {
+	Member string `json:"Member"`
+	Role   string `json:"Role"`
+}
+
+// patroniConnectContainer находит лидера Patroni и возвращает контейнер для
+// shell. Если лидера нет, но какой-то узел отвечает, возвращает его и false:
+// shell всё равно полезен для разбора. Если не отвечает никто, вызывающий
+// останется на дефолтном pg1.
+func patroniConnectContainer(ctx context.Context, dockerPath string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	first := ""
+	for _, container := range []string{"walrus-pg1", "walrus-pg2", "walrus-pg3"} {
+		out, _ := exec.CommandContext(ctx, dockerPath,
+			"exec", container, "timeout", "5", "patronictl", "list", "-f", "json").Output()
+		if len(out) == 0 {
+			continue
+		}
+		if first == "" {
+			first = container
+		}
+		if leader, ok := patroniLeaderFromJSON(out); ok {
+			return leader, true
+		}
+	}
+	if first != "" {
+		return first, false
+	}
+	return "", false
+}
+
+func patroniLeaderFromJSON(raw []byte) (string, bool) {
+	var members []patroniListMember
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return "", false
+	}
+	for _, m := range members {
+		if strings.EqualFold(m.Role, "Leader") && m.Member != "" {
+			return "walrus-" + m.Member, true
+		}
+	}
+	return "", false
+}
+
+// connectWorkdir задаёт стартовый каталог shell по роли контейнера. Общий
+// образ имеет WORKDIR /var/lib/postgresql, поэтому без этого dcs, pgbouncer и
+// haproxy выглядят так, будто в них работает PostgreSQL.
+func connectWorkdir(container string) string {
+	switch container {
+	case pgbouncerContainer:
+		return "/etc/pgbouncer"
+	case "walrus-haproxy":
+		return "/etc/haproxy"
+	case "walrus-dcs1", "walrus-dcs2", "walrus-dcs3":
+		return "/var/lib/dcs"
+	case "walrus-web":
+		return "/app"
+	}
+	return ""
+}
+
+// displayConnectCommand печатает только суть docker exec: контейнер и команду.
+// Флаги -e, пароли и длинный bash -lc <скрипт> в вывод не попадают: для etcd
+// достаточно показать, что открывается shell в контейнере лидера.
+func displayConnectCommand(container, workdir string, command []string) string {
+	display := command
+	if len(display) >= 2 && display[0] == "bash" && (display[1] == "-lc" || display[1] == "-c") {
+		display = display[:1]
+	}
+	args := []string{"docker", "exec", "-it"}
+	if workdir != "" {
+		args = append(args, "-w", workdir)
+	}
+	args = append(args, container)
+	args = append(args, display...)
+	for i := range args {
+		args[i] = shellQuote(args[i])
+	}
+	return strings.Join(args, " ")
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			continue
+		}
+		if !strings.ContainsRune("_-=/:.,@%+", r) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	// Для скриптов с одинарными кавычками (bash -lc ...) двойные кавычки
+	// читаются гораздо лучше, чем '\''. Экранируем только спецсимволы $, `, \ и ".
+	if strings.Contains(s, "'") && !strings.Contains(s, `"`) {
+		replacer := strings.NewReplacer(
+			`\`, `\\`,
+			`"`, `\"`,
+			`$`, `\$`,
+			"`", "\\`",
+		)
+		return `"` + replacer.Replace(s) + `"`
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // connectEnv возвращает переменные окружения для docker exec. Пароль нужен
@@ -139,12 +428,15 @@ func connectEnv(container string) []string {
 
 // connectArgs собирает аргументы docker exec. TTY запрашивается только когда
 // stdin действительно терминал: в пайпе и CI флаг -t ломает запуск.
-func connectArgs(container string, tty bool, env, command []string) []string {
+func connectArgs(container string, tty bool, workdir string, env, command []string) []string {
 	execArgs := []string{"exec"}
 	if tty {
 		execArgs = append(execArgs, "-it")
 	} else {
 		execArgs = append(execArgs, "-i")
+	}
+	if workdir != "" {
+		execArgs = append(execArgs, "-w", workdir)
 	}
 	for _, kv := range env {
 		execArgs = append(execArgs, "-e", kv)
@@ -153,7 +445,7 @@ func connectArgs(container string, tty bool, env, command []string) []string {
 	return append(execArgs, command...)
 }
 
-func runConnect(ctx context.Context, container string, command []string, in io.Reader, out, errOut io.Writer) error {
+func runConnect(ctx context.Context, container string, env, command []string, in io.Reader, out, errOut io.Writer) error {
 	dockerPath, err := exec.LookPath("docker")
 	if err != nil {
 		return fmt.Errorf("docker не найден в PATH: установите Docker CLI; " +
@@ -163,8 +455,11 @@ func runConnect(ctx context.Context, container string, command []string, in io.R
 		return err
 	}
 
+	tty := stdinIsTerminal()
+	workdir := connectWorkdir(container)
+	fmt.Fprintf(out, "$ %s\n", displayConnectCommand(container, workdir, command))
 	cmd := exec.CommandContext(ctx, dockerPath,
-		connectArgs(container, stdinIsTerminal(), connectEnv(container), connectCommand(container, command))...)
+		connectArgs(container, tty, workdir, env, command)...)
 	cmd.Stdin = in
 	cmd.Stdout = out
 	cmd.Stderr = errOut

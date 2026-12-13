@@ -1,0 +1,79 @@
+# Walrus :: сценарий patroni-paused-failover-blocked
+#
+# Инъекция: Patroni переводится в maintenance mode, затем останавливается
+# PostgreSQL на текущем лидере. Patroni на паузе не перезапускает базу и не
+# делает failover, поэтому кластер остаётся без реального primary.
+# Симптом коварный: patronictl list всё ещё показывает Leader, но psql через
+# HAProxy:5000 уже не подключается.
+# Лечение: patronictl resume --wait; Patroni снова управляет кластером и
+# поднимает PostgreSQL на лидере.
+#
+# Детектор работает с реплики: проверяет maintenance mode в patronictl и
+# реальную доступность primary через HAProxy. Это не зависит от того, какой
+# узел был лидером до паузы.
+
+id: 77
+grade: senior
+category: ops-incident
+title: patroni-paused-failover-blocked
+description: "Кластер Patroni переведён в maintenance mode, а PostgreSQL на текущем лидере остановлен: patronictl list продолжает показывать Leader, но pg_isready и psql через HAProxy:5000 не подключаются, реплики не повышаются."
+solution: |
+  Почему возникает. Patroni переведён в maintenance mode, поэтому он не выполняет автоматические действия: не повышает реплику, не перезапускает PostgreSQL и не меняет leader key. PostgreSQL на узле, который Patroni считает лидером, остановлен, но в DCS остаётся старая запись о лидере. Поэтому patronictl list показывает Leader, а реальный вход через HAProxy:5000 не работает: HAProxy проверяет REST API Patroni и не находит живой primary.
+
+  Как исправить. Снимите maintenance mode командой patronictl resume --wait с любой живой реплики. После этого Patroni снова начинает управлять кластером и поднимает PostgreSQL на узле-лидере; дождитесь, пока patronictl list покажет Leader и две streaming-реплики. Проверьте реальную доступность через pg_isready и psql -h walrus-haproxy -p 5000 -U postgres, а не только вывод patronictl.
+
+  Как не допустить. Не оставляйте кластер в maintenance mode после работ и настройте алерт на Maintenance mode: on в patronictl list. Мониторьте не только роли Patroni, но и фактическую доступность primary через pg_isready и SQL, а плановые работы с pause проводите по runbook с обязательным resume и проверкой HAProxy.
+
+  Полезные команды.
+  docker exec walrus-pg3 patronictl list — покажет Maintenance mode: on, роли и состояние узлов Patroni.
+  pg_isready -h walrus-haproxy -p 5000 -U postgres — проверит, принимает ли реальный primary соединения через HAProxy.
+  docker exec walrus-pg1 ps -o pid,args -C postgres — покажет, запущен ли процесс PostgreSQL на узле, который Patroni считает лидером.
+  docker exec walrus-pg3 patronictl resume --wait — снимет maintenance mode; после этого Patroni поднимет PostgreSQL и восстановит кластер.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: patronictl pause --wait
+  - type: shell
+    target: primary
+    cmd: su postgres -c '/usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/16/data -m fast stop'
+
+detect:
+  - type: shell
+    target: replica
+    cmd: |
+      if patronictl list 2>/dev/null | grep -q 'Maintenance mode: on' \
+        && ! pg_isready -h walrus-haproxy -p 5000 -U postgres >/dev/null 2>&1; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Сравни patronictl list с реальной проверкой: pg_isready -h walrus-haproxy -p 5000 -U postgres. Список может показывать Leader, хотя база не принимает соединения."
+  - "Внизу patronictl list есть Maintenance mode: on. В этом режиме Patroni не выполняет автоматические действия."
+  - "Посмотри процессы PostgreSQL на узле, который Patroni считает лидером: ps -o pid,args -C postgres. Если процесса нет, база остановлена, а Patroni на паузе не поднимает её и не делает failover."
+  - "Сними maintenance mode: patronictl resume --wait. После этого Patroni снова управляет кластером и поднимает PostgreSQL на лидере."
+
+resolve:
+  - type: shell
+    target: replica
+    cmd: |
+      patronictl resume --wait || true
+      i=0
+      while [ "$i" -lt 30 ]; do
+        out=$(timeout 8 patronictl list 2>/dev/null || true)
+        if echo "$out" | grep -q 'Leader' \
+          && [ "$(echo "$out" | grep -c 'streaming')" -ge 2 ]; then
+          echo 'cluster healthy'
+          exit 0
+        fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo 'cluster still degraded'
+      exit 0

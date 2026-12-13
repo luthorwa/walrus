@@ -187,6 +187,31 @@ func TestPgbouncerTargetResolution(t *testing.T) {
 	}
 }
 
+// DCS-узлы не входят в Patroni-кластер, но shell-шаги должны принимать их
+// явные имена контейнеров.
+func TestDCSTargetResolution(t *testing.T) {
+	nodes, err := parseNodeOverrides(nil)
+	if err != nil {
+		t.Fatalf("parseNodeOverrides: %v", err)
+	}
+	a := newDockerAdapter(nil, nodes, "", nil)
+	for _, name := range []string{"walrus-dcs1", "walrus-dcs2", "walrus-dcs3", "walrus-haproxy"} {
+		got, err := a.Resolve(context.Background(), name)
+		if err != nil {
+			t.Fatalf("Resolve(%s): %v", name, err)
+		}
+		if got != name {
+			t.Fatalf("Resolve(%s) = %q", name, got)
+		}
+	}
+	if _, ok := nodes["walrus-dcs1"]; ok {
+		t.Fatal("dcs не должен входить в карту PostgreSQL-узлов")
+	}
+	if _, ok := nodes["walrus-haproxy"]; ok {
+		t.Fatal("haproxy не должен входить в карту PostgreSQL-узлов")
+	}
+}
+
 func TestPrompter_DefaultsOnEmpty(t *testing.T) {
 	p := NewPrompter(strings.NewReader("\n"), io.Discard)
 	got, err := p.AskYesNo("продолжить?", true)

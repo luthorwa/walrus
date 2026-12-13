@@ -345,6 +345,60 @@
         );
       })
       .join("");
+
+    renderEtcd(state.health.etcd);
+    renderPatroni(state.health.nodes || []);
+  }
+
+  // Пилюля patroni - зеркало pg1-pg3 по patronictl list. Это взгляд Patroni:
+  // в maintenance mode он может показывать Leader при остановленном PostgreSQL.
+  function renderPatroni(nodes) {
+    const pill = document.getElementById("patroni-pill");
+    if (!pill) return;
+    const total = 3;
+    const healthy = (nodes || []).filter(nodeIsHealthy).length;
+    const dot = pill.querySelector(".dot");
+    const role = pill.querySelector(".node-role");
+    if (dot) {
+      dot.className =
+        "dot " +
+        (healthy === total
+          ? "dot-healthy"
+          : healthy > 0
+          ? "dot-warn"
+          : "dot-danger");
+    }
+    if (role) role.textContent = healthy + "/" + total;
+    pill.title =
+      "Patroni: " +
+      healthy +
+      "/" +
+      total +
+      " healthy по patronictl list. В maintenance mode список может не видеть остановленный PostgreSQL";
+  }
+
+  // Статическая пилюля etcd: подпись и точка показывают, сколько членов
+  // ответило health-проверке.
+  function renderEtcd(etcd) {
+    const pill = document.getElementById("etcd-pill");
+    if (!pill) return;
+    const total = Number(etcd && etcd.total) || 3;
+    const healthy = Number(etcd && etcd.healthy) || 0;
+    const dot = pill.querySelector(".dot");
+    const role = pill.querySelector(".node-role");
+    if (dot) {
+      dot.className =
+        "dot " +
+        (healthy === total && total > 0
+          ? "dot-healthy"
+          : healthy > 0
+          ? "dot-warn"
+          : "dot-danger");
+    }
+    if (role) role.textContent = healthy + "/" + total;
+    const leader = etcd && etcd.leader ? " · leader " + etcd.leader : "";
+    const err = etcd && etcd.error ? " · " + etcd.error : "";
+    pill.title = "etcd: " + healthy + "/" + total + " healthy" + leader + err;
   }
 
   function loadHealth() {
@@ -459,11 +513,11 @@
     location.href = "/?node=" + encodeURIComponent(pill.dataset.node);
   });
 
-  // Пилюля pgbouncer статическая и лежит вне #node-pills: клик открывает
-  // консоль с admin-консолью пула, а не psql к узлу Patroni.
-  document.querySelectorAll("#pool-pill").forEach((pill) => {
+  // Пилюли pgbouncer и etcd статические и лежат вне #node-pills: клик
+  // открывает консоль с нужным обзором, а не psql к узлу Patroni.
+  document.querySelectorAll("#pool-pill, #etcd-pill, #patroni-pill, #haproxy-pill").forEach((pill) => {
     pill.addEventListener("click", () => {
-      location.href = "/?node=pgbouncer";
+      location.href = "/?node=" + encodeURIComponent(pill.dataset.node);
     });
   });
 

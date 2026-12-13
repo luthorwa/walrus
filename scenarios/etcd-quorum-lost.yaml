@@ -1,0 +1,84 @@
+# Walrus :: сценарий etcd-quorum-lost
+#
+# Инъекция: SIGSTOP процессам etcd на dcs2 и dcs3.
+# Симптом: кворум 2/3 потерян, dcs1 отвечает, но не может выбрать лидера.
+# Patroni не продлевает leader key и со временем демотирует primary;
+# PostgreSQL сначала продолжает обслуживать запросы, затем падает.
+# Лечение: SIGCONT на dcs2 и dcs3.
+#
+# ВАЖНО: target для DCS - полное имя контейнера walrus-dcsN.
+# Короткое dcsN - это DNS/compose-имя, docker exec его не примет.
+#
+# Детектор считает членов, которые отвечают на endpoint status. Узел без
+# кворума всё равно отвечает (с ошибкой no leader), а замороженный уходит
+# в таймаут. Меньше двух отвечающих = кворума нет.
+
+id: 76
+grade: senior
+category: ops-incident
+title: etcd-quorum-lost
+description: "В etcd-кластере отвечает только один член из трёх: walrus connect etcd показывает 1/3, patronictl list завершается ошибками DCS. PostgreSQL через HAProxy:5000 сначала отдаёт запросы, но failover и изменения конфигурации Patroni не проходят."
+solution: |
+  Почему возникает. Два процесса etcd на dcs2 и dcs3 остановлены сигналом SIGSTOP. Кворум etcd — 2 из 3, поэтому оставшийся dcs1 не может ни выбрать лидера, ни закоммитить запись. Patroni хранит leader key в DCS: без кворума он не продлевает lease, через несколько циклов демотирует и останавливает PostgreSQL, а failover снова упирается в отсутствие DCS. Пока lease не истёк, PostgreSQL продолжает обслуживать запросы, поэтому сначала кажется, что сломан только Patroni.
+
+  Как исправить. Посмотрите статус всех трёх членов через walrus connect etcd или etcdctl endpoint status по каждому адресу: dcs1 отвечает с ошибкой no leader, dcs2 и dcs3 уходят в таймаут. Проверьте процессы etcd на dcs2 и dcs3: состояние T в ps означает SIGSTOP. Снимите остановку командой pkill -CONT -x etcd на обоих узлах и дождитесь, пока все три члена снова станут healthy. Patroni проведёт выборы и поднимет PostgreSQL на выбранном лидере; проверьте patronictl list и psql через HAProxy.
+
+  Как не допустить. Держите etcd отдельно от PostgreSQL и мониторьте кворум, а не только живость контейнеров: алерт на 2/3 и на рост ошибок no leader. Запрещайте SIGSTOP и ручные остановки etcd в production, а плановые работы с DCS проводите по runbook с проверкой, что два других члена здоровы. Регулярно проверяйте, что кластер переживает потерю одного etcd, и документируйте восстановление кворума.
+
+  Полезные команды.
+  walrus connect etcd — покажет статус всех трёх членов etcd: кто лидер, term и отставание index.
+  docker exec walrus-dcs1 etcdctl --endpoints=http://dcs1:2379,http://dcs2:2379,http://dcs3:2379 --command-timeout=2s endpoint health --cluster — покажет, какие члены отвечают, а какие нет.
+  docker exec walrus-dcs2 ps -o pid,stat,args -C etcd — состояние T в колонке STAT означает остановку SIGSTOP.
+  docker exec walrus-dcs2 pkill -CONT -x etcd — снимет остановку; повторите на walrus-dcs3 и дождитесь 3/3 healthy.
+
+inject:
+  - type: shell
+    target: walrus-dcs2
+    cmd: pkill -STOP -x etcd || echo 'etcd not found'
+  - type: shell
+    target: walrus-dcs3
+    cmd: pkill -STOP -x etcd || echo 'etcd not found'
+
+detect:
+  - type: shell
+    target: walrus-dcs1
+    cmd: |
+      ok=0
+      for ep in http://dcs1:2379 http://dcs2:2379 http://dcs3:2379; do
+        out=$(etcdctl --endpoints=$ep --command-timeout=2s endpoint status 2>/dev/null) || true
+        if [ -n "$out" ]; then ok=$((ok + 1)); fi
+      done
+      if [ "$ok" -lt 2 ]; then echo true; else echo false; fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Проверяйте DCS как кластер: walrus connect etcd или endpoint status по трём адресам. Важно не «жив ли контейнер», а сколько членов отвечает."
+  - "Сравните /health на dcs1–dcs3: узел без кворума отдаёт 503, остановленный — таймаут. etcdctl member list покажет, что все три всё ещё входят в кластер."
+  - "Посмотрите процессы etcd на dcs2 и dcs3: ps -o pid,stat,args -C etcd. Состояние T — SIGSTOP; снимите его pkill -CONT -x etcd на обоих узлах и дождитесь 3/3 healthy."
+
+resolve:
+  - type: shell
+    target: walrus-dcs2
+    cmd: pkill -CONT -x etcd || echo 'etcd not found'
+  - type: shell
+    target: walrus-dcs3
+    cmd: pkill -CONT -x etcd || echo 'etcd not found'
+  - type: shell
+    target: walrus-dcs1
+    cmd: |
+      i=0
+      while [ "$i" -lt 15 ]; do
+        ok=0
+        for ep in http://dcs1:2379 http://dcs2:2379 http://dcs3:2379; do
+          out=$(etcdctl --endpoints=$ep --command-timeout=2s endpoint status 2>/dev/null) || true
+          if [ -n "$out" ]; then ok=$((ok + 1)); fi
+        done
+        if [ "$ok" -ge 3 ]; then echo "etcd healthy: $ok/3"; exit 0; fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo "etcd still degraded: $ok/3"
+      exit 0

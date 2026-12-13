@@ -163,9 +163,11 @@ walrus list
 Выведет таблицу: числовой ID, короткое имя сценария (TITLE),
 человекочитаемое описание (DESCRIPTION) и ваше лучшее время (пока будет
 прочерк `-` — рекордов ещё нет; после рекорда в скобках будет число
-использованных подсказок). Сейчас в проекте 75 сценариев. Девять —
-OPS (`ops-incident`): четыре живых инцидента на кластере (таблица ниже) и пять
-«тихих» (ID 71–75, раздел 9.7).
+использованных подсказок). Сейчас в проекте 78 сценариев. Двенадцать —
+OPS (`ops-incident`): четыре живых инцидента на кластере (таблица ниже), пять
+«тихих» (ID 71–75, раздел 9.7), потеря кворума etcd (ID 76, раздел 9.8),
+Patroni в maintenance mode (ID 77, раздел 9.9) и сломанный health-check
+HAProxy (ID 78, раздел 9.10).
 
 | ID | TITLE | DESCRIPTION |
 |---|---|---|
@@ -593,9 +595,9 @@ Ctrl+C указывается `Время попытки: ...` в том же ф
 
 Открывает интерактивный shell в контейнере стенда — замена
 `docker exec -it walrus-pg1 bash`. Короткие имена: `pg1`–`pg3`, `dcs1`–`dcs3`,
-`haproxy`, `pgbouncer`, `web`; полное имя контейнера (`walrus-pg1`) тоже
-принимается. Для остальных узлов по умолчанию запускается `bash`, но после
-`--` можно передать свою команду:
+`etcd`, `haproxy`, `pgbouncer`, `web`; полное имя контейнера (`walrus-pg1`)
+тоже принимается. Для остальных узлов по умолчанию запускается `bash`, но
+после `--` можно передать свою команду:
 
 ```bash
 walrus connect pg1
@@ -620,6 +622,47 @@ walrus connect pgbouncer -- psql ...      # своя команда, PGPASSWORD 
 `PGPASSWORD=walrus_admin psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer`.
 Имя `walrus-pgbouncer` резолвится только внутри docker-сети, поэтому годится
 для веб-терминала, но не для обычного терминала macOS.
+
+Для etcd есть псевдо-узел `etcd`: `walrus connect etcd` находит текущего
+лидера, открывает shell в его контейнере и сразу печатает `etcdctl endpoint
+status` по всем трём членам (`dcs1`, `dcs2`, `dcs3`) в компактном виде: роль,
+версия, term, index и applied index. Если лидер не определён (например,
+потерян кворум), команда остаётся в `dcs1` и пишет об этом в подсказке.
+`--command-timeout=3s` не даёт команде зависнуть. Shell в конкретном узле —
+`walrus connect dcs1`, `dcs2` или `dcs3`.
+
+```bash
+walrus connect etcd                 # статус всех трёх etcd + shell на лидере
+walrus connect dcs1                 # только shell в dcs1
+walrus connect dcs1 -- etcdctl endpoint health
+```
+
+Для Patroni есть псевдо-узел `patroni`: `walrus connect patroni` находит
+текущего лидера PostgreSQL, открывает shell в его контейнере и печатает
+`patronictl list`. Если лидера нет, но какой-то узел отвечает, shell
+открывается на нём и в подсказке написано, что лидер не определён. Это
+обзор кластера Patroni, а не отдельный сервер:
+
+```bash
+walrus connect patroni              # patronictl list + shell на лидере
+walrus connect pg2                  # shell в конкретном узле
+```
+
+Для HAProxy `walrus connect haproxy` печатает компактный статус бэкендов
+`walrus_primary` и `walrus_replicas` из stats и оставляет shell в контейнере:
+
+```bash
+walrus connect haproxy              # UP/DOWN primary/replicas + shell
+walrus connect haproxy -- bash      # чистая оболочка
+```
+
+Перед запуском `walrus connect` печатает короткую команду вида
+`docker exec -it -w <каталог> <контейнер> <команда>`; для etcd, patroni
+и haproxy это просто `bash`, без длинного скрипта и флагов `-e`.
+
+Стартовый каталог зависит от роли: `pgN` — `/var/lib/postgresql`,
+`dcsN` — `/var/lib/dcs`, `pgbouncer` — `/etc/pgbouncer`,
+`haproxy` — `/etc/haproxy`, `web` — `/app`.
 
 TTY запрашивается только при интерактивном stdin: в пайпе команда работает
 без `-t`. Перед запуском проверяется, что Docker CLI есть в `PATH`, а
@@ -695,9 +738,12 @@ make web        # ./walrus-web
   В шапке — логотип на чёрной плашке и живые кнопки `pg1–pg3` с ролью,
   состоянием и лагом: клик по кнопке открывает (или возвращает) вкладку
   с `walrus connect pgN -- psql -U postgres`, то есть сразу psql к узлу.
-  Рядом — кнопка `pgbouncer`: она открывает admin-консоль пула через
-  `walrus connect pgbouncer` и сразу выполняет `SHOW POOLS;`, чтобы
-  `cl_waiting` и `maxwait` были видны без ручного ввода;
+  Рядом — кнопки `patroni`, `etcd`, `pgbouncer` и `haproxy`. `patroni` показывает
+  `3/3` по `patronictl list` и открывает список узлов на текущем лидере,
+  `etcd` — статус всех трёх членов etcd (лидер, raft term/index, ошибки),
+  `pgbouncer` — admin-консоль пула через `walrus connect pgbouncer`
+  с сразу выполненным `SHOW POOLS;`, а `haproxy` — сводку бэкендов
+  primary/replicas из stats;
 - в левой панели — поиск по id/названию/описанию, фильтры по категориям
   (OPS, SQL, Pooling), уровню (Junior/Middle/Senior) и статусу
   (Все/Решённые/Нерешённые) со счётчиками; под фильтрами — кнопка
@@ -730,7 +776,8 @@ make web        # ./walrus-web
 - `GET /api/scenarios/{id|title}` — карточка со всеми подсказками и
   подробным разбором (`solution`);
 - `GET /api/cluster/health` — состояние трёх узлов Patroni через
-  `patronictl list -f json` в контейнере;
+  `patronictl list -f json` в контейнере плюс поле `etcd` с числом
+  ответивших членов DCS (`healthy`/`total`) и текущим лидером;
 - `GET /api/run/ws` — WebSocket вкладки сценария: клиент шлёт
   `run <id|title>`, затем `hint` / `done` / `giveup`; сервер пишет в xterm
   ровно тот же текст и прогресс, что CLI;
@@ -1115,6 +1162,55 @@ BRIN/покрывающие индексы, расширенная статис�
 Patroni пишет в `postgresql.conf`, и `postgresql.auto.conf` его перекрывает;
 для `max_connections` (id 3) такой путь по-прежнему не работает — только DCS.
 
+### 9.8. ID 76, `ops-incident`: потеря кворума etcd
+
+Сценарий про DCS: два процесса etcd на `dcs2` и `dcs3` останавливаются
+`SIGSTOP`, из трёх членов отвечает только `dcs1`. PostgreSQL сначала
+продолжает обслуживать запросы, но Patroni не может продлить leader lease,
+поэтому failover и изменения конфигурации блокируются, а через несколько
+циклов лидер демотируется. `resolve` снимает `SIGSTOP` и ждёт `3/3 healthy`.
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 76 | `etcd-quorum-lost` | Кворум etcd 2/3: `endpoint status` показывает `no leader` на живом узле, `patronictl list` — ошибки DCS, а psql через HAProxy сначала ещё работает |
+
+В отличие от PgBouncer, это не pool и не SQL-ошибка: сценарий проверяет
+понимание DCS, lease Patroni и разницы между «контейнер жив» и «кластер
+отвечает». Диагностика: `walrus connect etcd`, `endpoint status` по трём
+адресам и `ps -o pid,stat,args -C etcd` на `dcs2`/`dcs3`.
+
+### 9.9. ID 77, `ops-incident`: Patroni в maintenance mode
+
+Кластер переводится в `patronictl pause`, затем останавливается PostgreSQL
+на текущем лидере. Patroni на паузе не перезапускает базу и не делает
+failover: `patronictl list` ещё показывает Leader, но HAProxy:5000 реально
+не подключается. `resolve` снимает паузу через `patronictl resume` и ждёт
+Leader + две streaming-реплики.
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 77 | `patroni-paused-failover-blocked` | `Maintenance mode: on` отключает автоматические действия: Leader в `patronictl list` есть, а `pg_isready` через HAProxy не проходит; после `resume` Patroni поднимает PostgreSQL |
+
+Главная ловушка: доверять только роли из `patronictl list`. Реальную
+доступность проверяют `pg_isready`/`psql` через HAProxy, а причину —
+`Maintenance mode: on` и отсутствие процесса PostgreSQL на лидере.
+
+### 9.10. ID 78, `ops-incident`: сломанный health-check HAProxy
+
+В конфиге HAProxy путь health-check для primary заменяется на несуществующий.
+Patroni отвечает 503, HAProxy помечает все серверы `walrus_primary` как DOWN,
+и порт 5000 остаётся без бэкендов. PostgreSQL и Patroni при этом здоровы,
+5001 и прямые подключения к `pgN` работают. `resolve` возвращает конфиг,
+проверяет его через `haproxy -c` и перезагружает процесс через `SIGHUP`.
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 78 | `haproxy-primary-healthcheck-broken` | HAProxy определяет primary через REST Patroni: неверный `option httpchk` делает все серверы primary DOWN, хотя база жива |
+
+Диагностика: stats `http://127.0.0.1:7000/;csv` (или страница 7000),
+сравнение прямого `psql` к `pgN` с `pg_isready` через 5000 и проверка
+`option httpchk` в конфиге.
+
 ---
 
 ## 10. Как добавить новый сценарий
@@ -1236,7 +1332,7 @@ Docker-прогон пропускается. Причина — стоимос�
 
 - сборка образа: ~1.5 минуты (Ansible + PostgreSQL + Patroni + etcd);
 - bootstrap кластера: ~15 секунд (healthcheck-и, Patroni, репликация);
-- integration-тесты и e2e по всем 75 сценариям: ~2.5 минуты
+- integration-тесты и e2e по всем 78 сценариям: ~2.5 минуты
   (сценарий 3 самый долгий: рестарт primary и восстановление конфига).
 
 Итого job занимает около 5 минут (весь workflow с `lint-and-unit` —

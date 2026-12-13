@@ -213,11 +213,12 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	health, err := runner.ClusterHealth(ctx, s.docker)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, runner.Health{
-			Healthy: false,
-			Nodes:   []runner.HealthNode{},
-			Error:   err.Error(),
-		})
+		health.Healthy = false
+		if health.Nodes == nil {
+			health.Nodes = []runner.HealthNode{}
+		}
+		health.Error = err.Error()
+		writeJSON(w, http.StatusServiceUnavailable, health)
 		return
 	}
 	if health.Nodes == nil {

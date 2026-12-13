@@ -27,8 +27,14 @@ var DefaultNodes = map[string]int{
 // Resolve(primary/replica) перебирает DefaultNodes и опрашивает
 // pg_is_in_recovery(); pgbouncer проксирует на primary и мог бы быть ошибочно
 // принят за него. Отдельная карта сохраняет разрешение ролей неизменным.
+// DCS-узлы добавлены для shell-шагов сценариев (etcdctl, ps, pkill): их
+// явные имена контейнеров тоже должны проходить проверку nodePort.
 var auxNodes = map[string]int{
 	pgbouncerContainerName: pgbouncerHostPort,
+	"walrus-dcs1":          2379,
+	"walrus-dcs2":          12379,
+	"walrus-dcs3":          22379,
+	"walrus-haproxy":       5000,
 }
 
 const (
