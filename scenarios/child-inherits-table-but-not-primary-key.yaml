@@ -1,4 +1,4 @@
-id: 12
+id: 22
 grade: middle
 category: sql-correctness
 title: child-inherits-table-but-not-primary-key

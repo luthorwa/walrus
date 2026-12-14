@@ -1,4 +1,4 @@
-id: 24
+id: 32
 grade: middle
 category: sql-correctness
 title: foreign-key-cascade-erases-history

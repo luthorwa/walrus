@@ -1,4 +1,4 @@
-id: 16
+id: 26
 grade: middle
 category: sql-correctness
 title: deferred-fk-required-for-out-of-order-import

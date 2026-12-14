@@ -1,4 +1,4 @@
-id: 35
+id: 41
 grade: middle
 category: sql-correctness
 title: materialized-cte-prevents-filter-pushdown

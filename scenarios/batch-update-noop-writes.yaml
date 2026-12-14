@@ -1,4 +1,4 @@
-id: 9
+id: 20
 grade: middle
 category: sql-correctness
 title: batch-update-noop-writes

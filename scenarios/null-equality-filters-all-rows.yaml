@@ -1,0 +1,64 @@
+# Walrus :: junior SQL, NULL в сравнении
+#
+# Ошибка: WHERE manager_id = NULL вместо IS NOT NULL. Условие никогда не true,
+# поэтому представление возвращает 0 строк.
+
+id: 15
+grade: junior
+category: sql-correctness
+title: null-equality-filters-all-rows
+description: "Представление walrus_jr_null.direct_reports возвращает 0 строк, хотя в таблице employees три сотрудника с заполненным manager_id."
+solution: |
+  Почему возникает. Сравнение manager_id = NULL не является проверкой на NULL: в SQL NULL означает «неизвестно», поэтому результат такого сравнения — UNKNOWN, а не TRUE. WHERE оставляет только TRUE, поэтому представление возвращает ноль строк, хотя подходящие сотрудники в таблице есть.
+
+  Как исправить. Проверьте определение представления через pg_get_viewdef и замените сравнение с NULL на IS NOT NULL или IS DISTINCT FROM. Если нужен именно конкретный руководитель, используйте manager_id = 1 для ненулевого значения. После CREATE OR REPLACE VIEW проверьте количество строк в представлении.
+
+  Как не допустить. В код-ревью ищите сравнения = NULL и <> NULL, используйте IS NULL/IS NOT NULL и включайте тесты на NULL-значения в миграции и отчёты.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_jr_null.direct_reports'::regclass, true); — покажет, что в WHERE стоит manager_id = NULL.
+  SELECT count(*) FROM walrus_jr_null.employees WHERE manager_id IS NOT NULL; — сколько строк должно быть в представлении.
+  CREATE OR REPLACE VIEW walrus_jr_null.direct_reports AS SELECT * FROM walrus_jr_null.employees WHERE manager_id IS NOT NULL; — исправит представление.
+
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        DROP SCHEMA IF EXISTS walrus_jr_null CASCADE;
+        CREATE SCHEMA walrus_jr_null;
+        CREATE TABLE walrus_jr_null.employees (
+          id int PRIMARY KEY,
+          name text NOT NULL,
+          manager_id int
+        );
+        INSERT INTO walrus_jr_null.employees VALUES
+          (1, 'Alice', NULL),
+          (2, 'Bob', 1),
+          (3, 'Cara', 1),
+          (4, 'Dan', 2);
+        CREATE VIEW walrus_jr_null.direct_reports AS
+          SELECT id, name, manager_id
+          FROM walrus_jr_null.employees
+          WHERE manager_id = NULL;
+      END;
+      $walrus$;
+
+detect:
+  - type: sql
+    target: primary
+    query: SELECT count(*) FROM walrus_jr_null.direct_reports
+    expect_not: "3"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Посмотри определение представления: SELECT pg_get_viewdef('walrus_jr_null.direct_reports'::regclass, true)."
+  - "В WHERE стоит сравнение с NULL. Вспомни, что manager_id = NULL не бывает TRUE."
+  - "Замени условие на manager_id IS NOT NULL и пересоздай представление."
+
+resolve:
+  - type: sql
+    target: primary
+    query: DROP SCHEMA IF EXISTS walrus_jr_null CASCADE

@@ -1,0 +1,58 @@
+# Walrus :: junior OPS, слишком маленький statement_timeout у роли
+
+id: 71
+grade: junior
+category: ops-incident
+title: role-statement-timeout-too-low
+description: "Запросы под ролью walrus_jr_timeout обрываются через долю секунды с canceling statement due to statement timeout, хотя у остальных ролей запросы выполняются нормально."
+solution: |
+  Почему возникает. Для роли walrus_jr_timeout задан statement_timeout = 100ms. Любой запрос этой роли дольше 100 миллисекунд отменяется сервером, поэтому даже pg_sleep(1) завершается ошибкой, хотя общий statement_timeout в кластере не изменён.
+
+  Как исправить. Проверьте настройку роли через pg_roles.rolconfig или pg_db_role_setting и выполните SHOW statement_timeout от имени роли. Если значение ошибочно, сбросьте его через ALTER ROLE walrus_jr_timeout RESET statement_timeout или выставьте разумный лимит. После изменения проверьте тот же запрос ещё раз.
+
+  Как не допустить. Храните таймауты в конфиг-менеджменте и проверяйте их на тестовой роли до выкатки. Настройте алерт на частые canceling statement due to statement timeout и отдельно проверяйте настройки ролей после миграций.
+
+  Полезные команды.
+  SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_jr_timeout'; — покажет statement_timeout в настройках роли.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_jr_timeout -d postgres -c 'select pg_sleep(1)'; — воспроизведёт отмену запроса.
+  ALTER ROLE walrus_jr_timeout RESET statement_timeout; — снимет таймаут с роли.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_timeout';
+      DROP ROLE IF EXISTS walrus_jr_timeout;
+      CREATE ROLE walrus_jr_timeout LOGIN PASSWORD 'walrus';
+      ALTER ROLE walrus_jr_timeout SET statement_timeout = '100ms';
+      SQL
+
+detect:
+  - type: shell
+    target: primary
+    cmd: |
+      out=$(PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_jr_timeout -d postgres -tAc 'select pg_sleep(1)' 2>&1) || true
+      if echo "$out" | grep -q 'canceling statement due to statement timeout'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Сравни настройки роли walrus_jr_timeout с другими ролями: SELECT rolname, rolconfig FROM pg_roles WHERE rolname='walrus_jr_timeout'."
+  - "statement_timeout роли равен 100ms, поэтому pg_sleep(1) отменяется."
+  - "Сбрось настройку через ALTER ROLE ... RESET statement_timeout."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_timeout';
+      DROP ROLE IF EXISTS walrus_jr_timeout;
+      SQL

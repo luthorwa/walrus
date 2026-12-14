@@ -22,7 +22,7 @@
 # могла переехать при failover, а завершение чужой idle-транзакции на реплике
 # безопасно.
 
-id: 74
+id: 73
 grade: middle
 category: ops-incident
 title: idle-in-transaction-blocks-vacuum

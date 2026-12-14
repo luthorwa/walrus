@@ -1,4 +1,4 @@
-id: 22
+id: 31
 grade: middle
 category: sql-correctness
 title: exclusion-constraint-missing-allows-overlap

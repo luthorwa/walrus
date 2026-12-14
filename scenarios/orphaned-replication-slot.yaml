@@ -14,7 +14,7 @@
 #
 # Детали - в scenarios/NOTES.md.
 
-id: 4
+id: 75
 grade: middle
 category: ops-incident
 title: orphaned-replication-slot

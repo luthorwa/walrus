@@ -1,0 +1,78 @@
+# Walrus :: PgBouncer, query_wait_timeout при занятом пуле
+#
+# Пул уменьшен до одного серверного соединения, reserve выключен, а
+# query_wait_timeout снижен до 2с. Один клиент держит pg_sleep, второй получает
+# FATAL: query_wait_timeout вместо ожидания.
+
+id: 84
+grade: middle
+category: connection-pooling
+title: pgbouncer-query-wait-timeout
+description: "Второй клиент через PgBouncer на 6432 через две секунды получает FATAL: query_wait_timeout, хотя PostgreSQL жив и одно серверное соединение пула занято долгим запросом."
+solution: |
+  Почему возникает. Пул ограничен одним серверным соединением, reserve_pool_size выключен, а query_wait_timeout снижен до 2 секунд. Первый клиент занял единственное серверное соединение pg_sleep, второй встал в очередь и был отброшен таймаутом ожидания, не получив соединение с PostgreSQL.
+
+  Как исправить. В admin console посмотрите SHOW POOLS: для postgres/walrus_admin будут sv_active = 1 и растущий maxwait. Найдите держателя через SHOW CLIENTS и pg_stat_activity по application_name, завершите лишнюю сессию. Верните default_pool_size = 20, reserve_pool_size = 5 и query_wait_timeout = 30, затем сделайте RELOAD и проверьте, что новые запросы проходят.
+
+  Как не допустить. Считайте размер пула от параллелизма запросов, а query_wait_timeout выбирайте с запасом на пиковую очередь. Настройте алерты на cl_waiting/maxwait и на ошибки query_wait_timeout, а изменения конфига проводите через конфиг-менеджмент.
+
+  Полезные команды.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW POOLS" — покажет занятые серверные соединения, ожидание и maxwait.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CONFIG" — покажет текущие query_wait_timeout, default_pool_size и reserve_pool_size.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres -c "SELECT pid, query FROM pg_stat_activity WHERE application_name = 'walrus_pgb_wait_holder'" — найдёт держателя серверного соединения.
+  sed -i 's/^default_pool_size = .*/default_pool_size = 20/; s/^reserve_pool_size = .*/reserve_pool_size = 5/; s/^query_wait_timeout = .*/query_wait_timeout = 30/' /etc/pgbouncer/pgbouncer.ini — вернёт настройки; затем chown/chmod и RELOAD.
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus_admin
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+      sed -i \
+        's/^default_pool_size = .*/default_pool_size = 1/; s/^reserve_pool_size = .*/reserve_pool_size = 0/; s/^query_wait_timeout = .*/query_wait_timeout = 2/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+      psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -tAc "RELOAD"
+      PGAPPNAME=walrus_pgb_wait_holder setsid psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d postgres \
+        -c "SELECT pg_sleep(600) /* walrus_pgb_wait_holder */" \
+        >/tmp/walrus_pgb_wait.log 2>&1 &
+      sleep 2
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      out=$(PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d postgres -tAc 'select 1' 2>&1) || true
+      if echo "$out" | grep -q 'query_wait_timeout'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "SHOW POOLS в admin console: смотри postgres/walrus_admin, sv_active, cl_waiting и maxwait."
+  - "Одно серверное соединение занято pg_sleep, а query_wait_timeout равен 2 секундам."
+  - "Найди держателя по application_name и верни default_pool_size=20, reserve_pool_size=5, query_wait_timeout=30."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+      sed -i \
+        's/^default_pool_size = .*/default_pool_size = 20/; s/^reserve_pool_size = .*/reserve_pool_size = 5/; s/^query_wait_timeout = .*/query_wait_timeout = 30/' \
+        /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"

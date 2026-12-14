@@ -163,30 +163,29 @@ walrus list
 Выведет таблицу: числовой ID, короткое имя сценария (TITLE),
 человекочитаемое описание (DESCRIPTION) и ваше лучшее время (пока будет
 прочерк `-` — рекордов ещё нет; после рекорда в скобках будет число
-использованных подсказок). Сейчас в проекте 78 сценариев. Двенадцать —
-OPS (`ops-incident`): четыре живых инцидента на кластере (таблица ниже), пять
-«тихих» (ID 71–75, раздел 9.7), потеря кворума etcd (ID 76, раздел 9.8),
-Patroni в maintenance mode (ID 77, раздел 9.9) и сломанный health-check
-HAProxy (ID 78, раздел 9.10).
+использованных подсказок). Сейчас в проекте 96 сценариев:
+SQL — 67, OPS — 12, PgBouncer — 8, HAProxy — 4, DCS — 5.
 
 | ID | TITLE | DESCRIPTION |
 |---|---|---|
-| 1 | `replication-lag` | Репликация зависла: walreceiver остановлен на реплике |
-| 2 | `lock-contention` | Зависшие транзакции: блокировка строки в `walrus_lock_demo` |
-| 3 | `max-connections-exhausted` | Исчерпание соединений: `max_connections` снижен и занят |
-| 4 | `orphaned-replication-slot` | Забытый слот репликации: неактивный слот удерживает WAL |
+| 68 | `replication-lag` | Репликация зависла: walreceiver остановлен на реплике |
+| 74 | `lock-contention` | Зависшие транзакции: блокировка строки в `walrus_lock_demo` |
+| 77 | `max-connections-exhausted` | Исчерпание соединений: `max_connections` снижен и занят |
+| 75 | `orphaned-replication-slot` | Забытый слот репликации: неактивный слот удерживает WAL |
 
-Пять — Pooling (`connection-pooling`), инциденты на пуле PgBouncer (`localhost:6432`):
-исчерпание пула и клиентских слотов, потеря session state в transaction
-pooling, сломанный `auth_query`, закрытие простаивающего серверного
-соединения. Подробнее — в разделе 9.6.
+Остальные OPS-сценарии — «тихие» инциденты и роли с неверными лимитами.
+PgBouncer (`connection-pooling`, `localhost:6432`) — восемь сценариев:
+исчерпание пула, клиентские слоты и таймауты, session state, `auth_query`,
+`server_idle_timeout`, `max_db_connections`. HAProxy (`haproxy`) — четыре
+сценария про health-check, маршрутизацию и timeouts. DCS (`dcs`) — пять
+сценариев про etcd, Patroni и maintenance mode.
 
-Остальные 61 — SQL (`sql-correctness`): ловушки в SQL, схеме и статистике.
-Они не ломают кластер целиком, а создают отдельную учебную схему
-`walrus_*` на primary и проверяют конкретное поведение PostgreSQL.
-`walrus list` показывает их все; `resolve` удаляет созданные объекты.
+SQL (`sql-correctness`) — 67 сценариев-ловушек в SQL, схеме и статистике.
+Они не ломают кластер целиком, а создают отдельную учебную схему `walrus_*`
+на primary и проверяют конкретное поведение PostgreSQL. `walrus list`
+показывает их все; `resolve` удаляет созданные объекты.
 
-Запускать сценарий можно и по номеру, и по имени: `walrus run 1` и
+Запускать сценарий можно и по номеру, и по имени: `walrus run 68` и
 `walrus run replication-lag` делают одно и то же. `walrus run random`
 выберет случайный сценарий из всех доступных.
 
@@ -484,8 +483,9 @@ walrus run random pooling --unresolved     # pooling без рекорда
 
 Имена категорий нормализуются по регистру, пробелам, подчёркиваниям и
 простому множественному числу. В интерфейсе и ошибках используются короткие
-имена: `OPS`, `SQL`, `POOLING`; в YAML остаются полные значения
-`ops-incident`, `sql-correctness`, `connection-pooling`. Для неизвестного
+имена: `SQL`, `OPS`, `PGBOUNCER`, `HAPROXY`, `DCS`; в YAML остаются полные
+значения `sql-correctness`, `ops-incident`, `connection-pooling`, `haproxy`,
+`dcs`. Для неизвестного
 имени Walrus печатает ошибку со списком реальных категорий каталога и
 доступных грейдов. Фильтры допустимы только вместе с `random`.
 
@@ -745,7 +745,7 @@ make web        # ./walrus-web
   с сразу выполненным `SHOW POOLS;`, а `haproxy` — сводку бэкендов
   primary/replicas из stats;
 - в левой панели — поиск по id/названию/описанию, фильтры по категориям
-  (OPS, SQL, Pooling), уровню (Junior/Middle/Senior) и статусу
+  (SQL, OPS, PgBouncer, HAProxy, DCS), уровню (Junior/Middle/Senior) и статусу
   (Все/Решённые/Нерешённые) со счётчиками; под фильтрами — кнопка
   «Случайный сценарий» (с активными фильтрами — «Случайный сценарий
   с фильтрами»), она запускает случайный сценарий из текущей выборки;
@@ -771,8 +771,8 @@ make web        # ./walrus-web
 Что умеет интерфейс:
 
 - `GET /api/scenarios?q=&category=&grade=` — серверная фильтрация по
-  id/title/описанию, категории (`ops-incident`, `sql-correctness`,
-  `connection-pooling`) и уровню (`junior`, `middle`, `senior`);
+  id/title/описанию, категории (`sql-correctness`, `ops-incident`,
+  `connection-pooling`, `haproxy`, `dcs`) и уровню (`junior`, `middle`, `senior`);
 - `GET /api/scenarios/{id|title}` — карточка со всеми подсказками и
   подробным разбором (`solution`);
 - `GET /api/cluster/health` — состояние трёх узлов Patroni через
@@ -905,7 +905,7 @@ resolve:                     # шаги отката, выполняются В�
 | `description` | string | да | Краткий контекст проблемы для `walrus list`, сообщения об обнаруженной проблеме и карточки: что наблюдает пользователь, где это видно и с какого объекта начать смотреть. Не должен раскрывать причину, решение или диагностический маршрут — для них есть `solution` и `hints` |
 | `solution` | string | да | Подробный разбор: почему проблема возникает, как её исправить, как не допустить в эксплуатации и полезные команды с пояснениями. Показывается в карточке сценария как спойлер и выводится при `giveup` |
 | `grade` | string | нет | Уровень сложности: `junior`, `middle` или `senior` (регистр нормализуется). Валидируется; используется фильтрами и бейджами в вебе |
-| `category` | string | нет | Группа сценария: `ops-incident` (живой инцидент на кластере), `sql-correctness` (ловушка в SQL/схеме/статистике) или `connection-pooling` (PgBouncer). В интерфейсе показываются коротко: OPS, SQL, Pooling. У старых сценариев поле может отсутствовать |
+| `category` | string | нет | Группа сценария: `sql-correctness` (SQL/схема/статистика), `ops-incident` (живой инцидент на кластере), `connection-pooling` (PgBouncer), `haproxy` (HAProxy) или `dcs` (etcd/Patroni). В интерфейсе показываются коротко: SQL, OPS, PGBOUNCER, HAPROXY, DCS |
 | `inject` | []Step | да, ≥1 | Шаги, ломающие стенд. Fail-fast: первая ошибка прерывает сценарий |
 | `detect` | []Detect | да, ≥1 | Условия обнаружения симптома. OR-семантика между несколькими условиями |
 | `hints` | []string | нет (может быть пустым) | Подсказки, выдаются по одной по команде `hint` |
@@ -1047,7 +1047,7 @@ Ctrl+C) гасит всех разом.
 
 ## 9. Готовые сценарии
 
-### 9.1. ID 1, `replication-lag` — "Репликация зависла: walreceiver остановлен на реплике"
+### 9.1. ID 68, `replication-lag` — "Репликация зависла: walreceiver остановлен на реплике"
 
 Останавливает процесс `walreceiver` на одной из реплик (первой найденной по
 роли `replica`) сигналом `SIGSTOP` (физическое соединение не рвётся).
@@ -1057,7 +1057,7 @@ primary. Условие держится до 60 секунд: дальше `wal
 (сам остановленный `walreceiver` при этом не перезапускается). Откатывается
 `SIGCONT` явно на всех трёх узлах.
 
-### 9.2. ID 2, `lock-contention` — "Зависшие транзакции: блокировка строки"
+### 9.2. ID 74, `lock-contention` — "Зависшие транзакции: блокировка строки"
 
 На primary создаётся таблица `walrus_lock_demo`, затем две фоновые psql-сессии:
 одна держит незакоммиченную транзакцию с `UPDATE` строки, вторая ждёт ту же
@@ -1067,7 +1067,7 @@ primary. Условие держится до 60 секунд: дальше `wal
 останется спать с открытой транзакцией). Подробности о долгоживущих
 транзакциях — в `scenarios/NOTES.md`.
 
-### 9.3. ID 3, `max-connections-exhausted` — "Исчерпание соединений"
+### 9.3. ID 77, `max-connections-exhausted` — "Исчерпание соединений"
 
 Снижает `max_connections` до минимально допустимого Patroni значения 25,
 перезапускает primary и занимает все слоты, доступные не-superuser ролям
@@ -1080,7 +1080,7 @@ DCS Patroni и перезапустить primary.
 Важная ловушка: `ALTER SYSTEM` здесь не работает, потому что Patroni передаёт
 параметр через командную строку. Рабочий путь — `patronictl edit-config`.
 
-### 9.4. ID 4, `orphaned-replication-slot` — "Забытый слот репликации"
+### 9.4. ID 75, `orphaned-replication-slot` — "Забытый слот репликации"
 
 Создаёт неактивный физический слот `orphaned_slot_demo` на primary. Слот
 удерживает WAL от переработки, но на простаивающем стенде общий размер
@@ -1093,9 +1093,9 @@ DCS Patroni и перезапустить primary.
 `pg_drop_replication_slot`. Самый безопасный сценарий для проверки цепочки
 inject → detect → resolve.
 
-### 9.5. ID 5–65, `sql-correctness`
+### 9.5. ID 1–67, `sql-correctness`
 
-61 сценарий-ловушка в SQL, схеме и статистике. В отличие от
+67 сценариев-ловушек в SQL, схеме и статистике. В отличие от
 `ops-incident`, они не трогают процессы и конфигурацию кластера: `inject`
 создаёт отдельную схему `walrus_*` (и иногда роль или публикацию) на
 primary, `detect` проверяет конкретное поведение PostgreSQL, а `resolve`
@@ -1113,9 +1113,9 @@ BRIN/покрывающие индексы, расширенная статис�
 `scenarios/*.yaml`, у каждого в поле `category` указано
 `sql-correctness`.
 
-### 9.6. ID 66–70, `connection-pooling`
+### 9.6. ID 80–87, `connection-pooling`
 
-Пять сценариев на PgBouncer (`target: pgbouncer`, `localhost:6432`,
+Восемь сценариев на PgBouncer (`target: pgbouncer`, `localhost:6432`,
 `pool_mode = transaction`). Прямые подключения к `walrus-pg1..3` при этом
 продолжают работать, поэтому инцидент виден только приложению, которое ходит
 через пул. Каждый `inject` правит `/etc/pgbouncer/pgbouncer.ini`, делает
@@ -1124,24 +1124,27 @@ BRIN/покрывающие индексы, расширенная статис�
 
 | ID | TITLE | Чему учит |
 |---|---|---|
-| 66 | `pgbouncer-pool-exhausted` | `default_pool_size=2`, `reserve_pool_size=0`: `SHOW POOLS` показывает `cl_waiting > 0`, клиенты ждут серверное соединение |
-| 67 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`: новые клиенты получают `FATAL: no more connections allowed`, admin console при этом доступна |
-| 68 | `pgbouncer-session-state-lost` | `SET` без `LOCAL` живёт на серверной сессии: после возврата соединения в пул следующая транзакция его не видит |
-| 69 | `pgbouncer-auth-query-broken` | `auth_query` ссылается на несуществующую функцию: валидный пароль даёт `FATAL: bouncer config error`, а прямой вход в PostgreSQL работает |
-| 70 | `pgbouncer-server-idle-timeout-drops-connection` | `server_idle_timeout=2` закрывает простаивающее серверное соединение: `TEMP TABLE`/`PREPARE`/`SET` теряются, хотя TCP-reset клиент не видит |
+| 80 | `pgbouncer-client-idle-timeout` | `client_idle_timeout=2` закрывает простаивающего клиента: следующий запрос получает `FATAL: client_idle_timeout` |
+| 81 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`: новые клиенты получают `FATAL: no more connections allowed`, admin console при этом доступна |
+| 82 | `pgbouncer-max-db-connections` | `max_db_connections=1` ограничивает базу целиком: `default_pool_size=20` не спасает, второй клиент получает `query_wait_timeout` |
+| 83 | `pgbouncer-pool-exhausted` | `default_pool_size=2`, `reserve_pool_size=0`: `SHOW POOLS` показывает `cl_waiting > 0`, клиенты ждут серверное соединение |
+| 84 | `pgbouncer-query-wait-timeout` | `query_wait_timeout=2` при занятом пуле: клиент получает `FATAL: query_wait_timeout` вместо ожидания |
+| 85 | `pgbouncer-server-idle-timeout-drops-connection` | `server_idle_timeout=2` закрывает простаивающее серверное соединение: `TEMP TABLE`/`PREPARE`/`SET` теряются |
+| 86 | `pgbouncer-session-state-lost` | `SET` без `LOCAL` живёт на серверной сессии: после возврата соединения в пул следующая транзакция его не видит |
+| 87 | `pgbouncer-auth-query-broken` | `auth_query` ссылается на несуществующую функцию: валидный пароль даёт `FATAL: bouncer config error`, а прямой вход в PostgreSQL работает |
 
-Не путайте id 3 (`max-connections-exhausted`) и id 67: в первом кончаются
+Не путайте id 77 (`max-connections-exhausted`) и id 81: в первом кончаются
 серверные слоты PostgreSQL (`remaining connection slots are reserved`), во
-втором — клиентские сокеты самого PgBouncer. Для id 66 важно помнить, что
+втором — клиентские сокеты самого PgBouncer. Для id 83 важно помнить, что
 `reserve_pool_size=5` по умолчанию маскирует исчерпание через
 `reserve_pool_timeout=5s`, поэтому сценарий явно выставляет его в 0.
 
-Детекторы id 66/67/69/70 — `type: shell`: `SHOW POOLS`, `SHOW CONFIG` и
+Детекторы PgBouncer-сценариев — `type: shell`: `SHOW POOLS`, `SHOW CONFIG` и
 проверка текста ошибки доступны только в admin console (`psql -d pgbouncer`),
-куда обычный SQL-детектор через базу `postgres` не попадает. Id 68 проверяет
-результат через SQL по таблице доказательств.
+куда обычный SQL-детектор через базу `postgres` не попадает. Сессионные
+эффекты id 86 проверяются через SQL по таблице доказательств.
 
-### 9.7. ID 71–75, `ops-incident`: «тихие» инциденты
+### 9.7. ID 72–79, `ops-incident`: «тихие» инциденты
 
 Пять сценариев без ошибок и падений: симптом виден только в системном
 каталоге или `pg_stat_activity`. Все инъекции и детекторы смотрят на
@@ -1151,18 +1154,18 @@ BRIN/покрывающие индексы, расширенная статис�
 
 | ID | TITLE | Чему учит |
 |---|---|---|
-| 71 | `synchronous-replication-stalled` | `synchronous_standby_names` ссылается на несуществующую реплику: `COMMIT` висит в `wait_event = SyncRep`, чтения работают |
 | 72 | `config-change-pending-restart` | `ALTER SYSTEM SET shared_buffers` + reload: `pending_restart = true`, в памяти старое значение, в файле новое |
-| 73 | `transaction-id-wraparound-risk` | `autovacuum=off` + поток транзакций: `age(datfrozenxid)` растёт относительно baseline, хотя ошибок нет |
-| 74 | `idle-in-transaction-blocks-vacuum` | `idle in transaction` в `REPEATABLE READ` держит `backend_xmin`: vacuum не может убрать мёртвые версии, блокировок нет |
-| 75 | `runaway-query-no-statement-timeout` | Запрос без `LIMIT` и `statement_timeout` в `state = 'active'`: CPU и I/O растут, ошибок нет |
+| 73 | `idle-in-transaction-blocks-vacuum` | `idle in transaction` в `REPEATABLE READ` держит `backend_xmin`: vacuum не может убрать мёртвые версии, блокировок нет |
+| 76 | `runaway-query-no-statement-timeout` | Запрос без `LIMIT` и `statement_timeout` в `state = 'active'`: CPU и I/O растут, ошибок нет |
+| 78 | `synchronous-replication-stalled` | `synchronous_standby_names` ссылается на несуществующую реплику: `COMMIT` висит в `wait_event = SyncRep`, чтения работают |
+| 79 | `transaction-id-wraparound-risk` | `autovacuum=off` + поток транзакций: `age(datfrozenxid)` растёт относительно baseline, хотя ошибок нет |
 
 Параметры `autovacuum` и `synchronous_standby_names` Patroni не передаёт через
 командную строку, поэтому `ALTER SYSTEM` для них работает. `shared_buffers`
 Patroni пишет в `postgresql.conf`, и `postgresql.auto.conf` его перекрывает;
-для `max_connections` (id 3) такой путь по-прежнему не работает — только DCS.
+для `max_connections` (id 77) такой путь по-прежнему не работает — только DCS.
 
-### 9.8. ID 76, `ops-incident`: потеря кворума etcd
+### 9.8. ID 95, `dcs`: потеря кворума etcd
 
 Сценарий про DCS: два процесса etcd на `dcs2` и `dcs3` останавливаются
 `SIGSTOP`, из трёх членов отвечает только `dcs1`. PostgreSQL сначала
@@ -1172,14 +1175,14 @@ Patroni пишет в `postgresql.conf`, и `postgresql.auto.conf` его пер
 
 | ID | TITLE | Чему учит |
 |---|---|---|
-| 76 | `etcd-quorum-lost` | Кворум etcd 2/3: `endpoint status` показывает `no leader` на живом узле, `patronictl list` — ошибки DCS, а psql через HAProxy сначала ещё работает |
+| 95 | `etcd-quorum-lost` | Кворум etcd 2/3: `endpoint status` показывает `no leader` на живом узле, `patronictl list` — ошибки DCS, а psql через HAProxy сначала ещё работает |
 
 В отличие от PgBouncer, это не pool и не SQL-ошибка: сценарий проверяет
 понимание DCS, lease Patroni и разницы между «контейнер жив» и «кластер
 отвечает». Диагностика: `walrus connect etcd`, `endpoint status` по трём
 адресам и `ps -o pid,stat,args -C etcd` на `dcs2`/`dcs3`.
 
-### 9.9. ID 77, `ops-incident`: Patroni в maintenance mode
+### 9.9. ID 96, `dcs`: Patroni в maintenance mode
 
 Кластер переводится в `patronictl pause`, затем останавливается PostgreSQL
 на текущем лидере. Patroni на паузе не перезапускает базу и не делает
@@ -1189,13 +1192,13 @@ Leader + две streaming-реплики.
 
 | ID | TITLE | Чему учит |
 |---|---|---|
-| 77 | `patroni-paused-failover-blocked` | `Maintenance mode: on` отключает автоматические действия: Leader в `patronictl list` есть, а `pg_isready` через HAProxy не проходит; после `resume` Patroni поднимает PostgreSQL |
+| 96 | `patroni-paused-failover-blocked` | `Maintenance mode: on` отключает автоматические действия: Leader в `patronictl list` есть, а `pg_isready` через HAProxy не проходит; после `resume` Patroni поднимает PostgreSQL |
 
 Главная ловушка: доверять только роли из `patronictl list`. Реальную
 доступность проверяют `pg_isready`/`psql` через HAProxy, а причину —
 `Maintenance mode: on` и отсутствие процесса PostgreSQL на лидере.
 
-### 9.10. ID 78, `ops-incident`: сломанный health-check HAProxy
+### 9.10. ID 88, `haproxy`: сломанный health-check HAProxy
 
 В конфиге HAProxy путь health-check для primary заменяется на несуществующий.
 Patroni отвечает 503, HAProxy помечает все серверы `walrus_primary` как DOWN,
@@ -1205,11 +1208,41 @@ Patroni отвечает 503, HAProxy помечает все серверы `wa
 
 | ID | TITLE | Чему учит |
 |---|---|---|
-| 78 | `haproxy-primary-healthcheck-broken` | HAProxy определяет primary через REST Patroni: неверный `option httpchk` делает все серверы primary DOWN, хотя база жива |
+| 88 | `haproxy-primary-healthcheck-broken` | HAProxy определяет primary через REST Patroni: неверный `option httpchk` делает все серверы primary DOWN, хотя база жива |
 
 Диагностика: stats `http://127.0.0.1:7000/;csv` (или страница 7000),
 сравнение прямого `psql` к `pgN` с `pg_isready` через 5000 и проверка
 `option httpchk` в конфиге.
+
+### 9.11. Новые junior SQL
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 6 | `boolean-null-filter-hides-inactive` | `is_active <> true` не пропускает NULL: для «неактивных» нужен `IS NOT TRUE` |
+| 7 | `concat-null-hides-full-name` | `||` с NULL даёт NULL; `concat_ws` склеивает необязательные поля |
+| 8 | `count-column-skips-null-status` | `count(column)` не считает NULL, для количества строк нужен `count(*)` |
+| 12 | `integer-percent-rounds-to-zero` | целочисленное деление `1/4` даёт 0; процент считается через numeric |
+| 15 | `null-equality-filters-all-rows` | `= NULL` никогда не TRUE; нужен `IS NULL`/`IS NOT NULL` |
+| 17 | `order-by-text-sorts-numbers-wrong` | текстовый id сортируется как 10, 100, 2; нужен числовой порядок |
+
+### 9.12. Новые junior OPS: роли
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 69 | `role-connection-limit-reached` | `CONNECTION LIMIT 1` у роли: вторая сессия получает `too many connections for role` |
+| 70 | `role-default-read-only` | `default_transaction_read_only=on` у роли: INSERT падает read-only |
+| 71 | `role-statement-timeout-too-low` | `statement_timeout=100ms` у роли отменяет `pg_sleep(1)` |
+
+### 9.13. Новые HAProxy и DCS
+
+| ID | TITLE | Чему учит |
+|---|---|---|
+| 89 | `haproxy-primary-routes-to-replicas` | `/replica` в primary-бэкенде: 5000 ведёт на реплики, запись read-only |
+| 90 | `haproxy-replicas-route-to-primary` | `/primary` в replica-бэкенде: 5001 ведёт на primary |
+| 91 | `haproxy-timeout-server-too-low` | `timeout server 1s` обрывает долгие запросы через 5000 |
+| 92 | `etcd-member-down` | один etcd не отвечает: 2/3, кворум есть, запаса нет |
+| 93 | `patroni-paused-config-not-applied` | maintenance mode задерживает применение `max_connections` из DCS |
+| 94 | `patroni-rest-api-down` | REST Patroni заморожен: 5000 без бэкенда, PostgreSQL жив |
 
 ---
 
@@ -1227,9 +1260,9 @@ Patroni отвечает 503, HAProxy помечает все серверы `wa
 `title` — новый уникальный slug (латиница с дефисами), `description` —
 человекочитаемое название для `walrus list`; `title: random`
 зарезервирован под случайный запуск. `category` необязателен:
-`ops-incident` для инцидентов на кластере, `sql-correctness` для ловушек
-в SQL, схеме или статистике, `connection-pooling` для инцидентов на
-PgBouncer.
+`sql-correctness` для ловушек в SQL, схеме или статистике, `ops-incident`
+для инцидентов на кластере, `connection-pooling` для PgBouncer, `haproxy`
+для HAProxy, `dcs` для etcd/Patroni.
 
 ---
 
@@ -1332,7 +1365,7 @@ Docker-прогон пропускается. Причина — стоимос�
 
 - сборка образа: ~1.5 минуты (Ansible + PostgreSQL + Patroni + etcd);
 - bootstrap кластера: ~15 секунд (healthcheck-и, Patroni, репликация);
-- integration-тесты и e2e по всем 78 сценариям: ~2.5 минуты
+- integration-тесты и e2e по всем 96 сценариям: ~2.5 минуты
   (сценарий 3 самый долгий: рестарт primary и восстановление конфига).
 
 Итого job занимает около 5 минут (весь workflow с `lint-and-unit` —
@@ -1357,7 +1390,7 @@ Docker-прогон пропускается. Причина — стоимос�
 E2E использует обычный `bufio.Scanner` из `prompt.go`: скрипт просто подаёт
 `giveup\n` в stdin, без TTY и без специального тестового режима.
 Тайминг-зависимые сценарии повторяются, чтобы не пропустить
-недетерминированный detect: по умолчанию id 67 прогоняется 5 раз
+недетерминированный detect: по умолчанию id 81 прогоняется 5 раз
 (`E2E_REPEAT_IDS` / `E2E_REPEAT_COUNT`).
 
 Локально stand-smoke воспроизводится так:

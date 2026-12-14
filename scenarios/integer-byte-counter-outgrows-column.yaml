@@ -1,4 +1,4 @@
-id: 29
+id: 11
 grade: junior
 category: sql-correctness
 title: integer-byte-counter-outgrows-column

@@ -1,0 +1,73 @@
+# Walrus :: HAProxy, слишком короткий timeout server
+
+id: 91
+grade: middle
+category: haproxy
+title: haproxy-timeout-server-too-low
+description: "Запросы длиннее секунды через HAProxy:5000 обрываются с server closed the connection unexpectedly, хотя прямой psql к primary выполняет тот же запрос."
+solution: |
+  Почему возникает. В defaults HAProxy стоит timeout server 1s. Если PostgreSQL не успевает прислать данные за секунду, HAProxy закрывает серверную сессию. Для коротких запросов это незаметно, а pg_sleep(3) или тяжёлый отчёт получают обрыв на клиенте.
+
+  Как исправить. Сравните прямой psql к primary и psql через 5000 с pg_sleep(2): прямой работает, через HAProxy — нет. Проверьте timeout server в конфиге, верните значение 30m или другое подходящее, прогоните haproxy -c и перезагрузите через SIGHUP.
+
+  Как не допустить. Настраивайте timeout server выше максимального времени выполнения легитимных запросов и отдельно ограничивайте такие запросы на стороне PostgreSQL через statement_timeout. Держите timeouts в конфиг-менеджменте и проверяйте алерты на обрывы соединений.
+
+  Полезные команды.
+  grep -n 'timeout server' /etc/haproxy/haproxy.cfg — покажет текущий таймаут.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -p 5000 -U postgres -c 'select pg_sleep(3)' — воспроизведёт обрыв через HAProxy.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -p 5432 -U postgres -c 'select pg_sleep(3)' — тот же запрос напрямую к primary.
+  kill -HUP $(cat /var/lib/haproxy/haproxy.pid) — перезагрузит HAProxy после возврата timeout server.
+
+inject:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      cp /etc/haproxy/haproxy.cfg /tmp/haproxy.cfg.bak
+      sed -i 's/^    timeout server      .*/    timeout server      1s/' /etc/haproxy/haproxy.cfg
+      haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      kill -HUP $(cat /var/lib/haproxy/haproxy.pid)
+
+detect:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      out=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -p 5000 \
+        -U postgres -d postgres -tAc 'select pg_sleep(3)' 2>&1) || true
+      if echo "$out" | grep -Eq 'server closed the connection|could not receive data|connection to server was lost'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Сравни один и тот же pg_sleep(3) напрямую к primary и через 5000."
+  - "Обрыв на 5000 при живом PostgreSQL указывает на timeout в HAProxy."
+  - "Проверь timeout server в defaults и верни значение 30m или больше."
+
+resolve:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      if [ -f /tmp/haproxy.cfg.bak ]; then
+        cp /tmp/haproxy.cfg.bak /etc/haproxy/haproxy.cfg
+      else
+        sed -i 's/^    timeout server      .*/    timeout server      30m/' /etc/haproxy/haproxy.cfg
+      fi
+      haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      kill -HUP $(cat /var/lib/haproxy/haproxy.pid)
+      i=0
+      while [ "$i" -lt 15 ]; do
+        if PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -p 5000 \
+          -U postgres -d postgres -tAc 'select pg_sleep(2)' >/dev/null 2>&1; then
+          echo 'haproxy timeout restored'
+          exit 0
+        fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo 'haproxy timeout still too low'
+      exit 0

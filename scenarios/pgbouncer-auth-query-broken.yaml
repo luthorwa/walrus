@@ -11,7 +11,7 @@
 # недоступна. Аварийный путь — auth_file: в userlist.txt лежит только
 # служебная роль walrus_pgbouncer_auth, она входит в admin_users.
 
-id: 69
+id: 87
 grade: senior
 category: connection-pooling
 title: pgbouncer-auth-query-broken

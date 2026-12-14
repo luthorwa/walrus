@@ -11,9 +11,9 @@
 # resolve сначала пытается восстановить бэкап, а если его нет - правит строку
 # обратно, поэтому сценарий идемпотентен.
 
-id: 78
+id: 88
 grade: middle
-category: ops-incident
+category: haproxy
 title: haproxy-primary-healthcheck-broken
 description: "HAProxy не направляет трафик на primary: в stats у бэкенда walrus_primary все серверы DOWN, pg_isready и psql через порт 5000 не подключаются, хотя PostgreSQL и Patroni напрямую здоровы."
 solution: |

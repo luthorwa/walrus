@@ -24,7 +24,7 @@
 # pg_reload_conf(). Рестарт не нужен - это подтверждено, в отличие от первой
 # версии ТЗ.
 
-id: 71
+id: 78
 grade: senior
 category: ops-incident
 title: synchronous-replication-stalled

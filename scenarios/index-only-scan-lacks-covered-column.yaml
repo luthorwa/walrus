@@ -1,4 +1,4 @@
-id: 28
+id: 35
 grade: middle
 category: sql-correctness
 title: index-only-scan-lacks-covered-column

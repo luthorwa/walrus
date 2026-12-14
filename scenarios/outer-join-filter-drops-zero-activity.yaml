@@ -1,4 +1,4 @@
-id: 42
+id: 45
 grade: middle
 category: sql-correctness
 title: outer-join-filter-drops-zero-activity

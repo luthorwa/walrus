@@ -1,4 +1,4 @@
-id: 65
+id: 64
 grade: middle
 category: sql-correctness
 title: writer-missing-returning-column-grant

@@ -1,0 +1,62 @@
+# Walrus :: PgBouncer, client_idle_timeout закрывает простаивающего клиента
+
+id: 80
+grade: middle
+category: connection-pooling
+title: pgbouncer-client-idle-timeout
+description: "Клиент через PgBouncer на 6432 после паузы в работе получает FATAL: client_idle_timeout, и следующий запрос уже не выполняется, хотя PostgreSQL доступен."
+solution: |
+  Почему возникает. В pgbouncer.ini включён client_idle_timeout = 2. PgBouncer закрывает клиентское соединение, которое не присылает новых запросов дольше двух секунд. Клиент узнаёт об этом только при следующем запросе: вместо результата получает FATAL: client_idle_timeout и разрыв соединения.
+
+  Как исправить. Проверьте SHOW CONFIG и найдите client_idle_timeout. Если это значение выставлено ошибочно, удалите строку или увеличьте таймаут, сохраните владельца и права файла, сделайте RELOAD. Проверьте сценарий с паузой между запросами: соединение должно оставаться живым.
+
+  Как не допустить. Не включайте короткий client_idle_timeout без поддержки переподключения в приложении. Для защиты от простаивающих клиентов используйте значения больше типового интервала между запросами и настройте метрики на разрывы со стороны пула.
+
+  Полезные команды.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CONFIG" — покажет client_idle_timeout.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CLIENTS" — покажет клиентские соединения и время простоя.
+  sed -i '/^client_idle_timeout = /d' /etc/pgbouncer/pgbouncer.ini — уберёт таймаут; затем chown postgres:postgres, chmod 0640 и RELOAD.
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus_admin
+      sed -i '/^client_idle_timeout = /d' /etc/pgbouncer/pgbouncer.ini
+      sed -i '/^\[pgbouncer\]/a client_idle_timeout = 2' /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+      psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -tAc "RELOAD"
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      out=$({ echo 'select 1;'; sleep 4; echo 'select 2;'; } | \
+        PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d postgres -tA 2>&1) || true
+      if echo "$out" | grep -q 'client_idle_timeout'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "SHOW CONFIG в admin console: ищи client_idle_timeout."
+  - "Короткий client_idle_timeout закрывает соединение между запросами, а клиент видит ошибку только при следующем запросе."
+  - "Убери строку client_idle_timeout из pgbouncer.ini и сделай RELOAD."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      sed -i '/^client_idle_timeout = /d' /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"

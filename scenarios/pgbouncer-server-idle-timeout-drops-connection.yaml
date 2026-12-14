@@ -17,7 +17,7 @@
 #   * наблюдаемый симптом — потеря TEMP TABLE/PREPARE/SET, а не TCP reset.
 #     Если нужен именно reset клиента, это client_idle_timeout, другое свойство.
 
-id: 70
+id: 85
 grade: middle
 category: connection-pooling
 title: pgbouncer-server-idle-timeout-drops-connection

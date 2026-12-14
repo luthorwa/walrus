@@ -82,12 +82,12 @@ func TestRunManagerCurrentRef(t *testing.T) {
 	m.active = &activeRun{
 		writer:        pw,
 		cancel:        func() {},
-		scenarioID:    67,
+		scenarioID:    81,
 		scenarioTitle: "pgbouncer-max-client-conn-reached",
 	}
 
 	ref, ok := m.Current()
-	if !ok || ref.ID != 67 || ref.Title != "pgbouncer-max-client-conn-reached" {
+	if !ok || ref.ID != 81 || ref.Title != "pgbouncer-max-client-conn-reached" {
 		t.Fatalf("Current = %+v, %v", ref, ok)
 	}
 	if !m.Active() {

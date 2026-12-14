@@ -1,4 +1,4 @@
-id: 45
+id: 48
 grade: middle
 category: sql-correctness
 title: partition-parent-missing-stats

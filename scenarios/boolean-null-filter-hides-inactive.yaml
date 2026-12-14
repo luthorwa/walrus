@@ -1,0 +1,51 @@
+# Walrus :: junior SQL, трёхзначная логика boolean
+
+id: 6
+grade: junior
+category: sql-correctness
+title: boolean-null-filter-hides-inactive
+description: "Отчёт walrus_jr_bool.inactive_accounts показывает одну запись, хотя в accounts две неактивные строки: false и NULL."
+solution: |
+  Почему возникает. Условие is_active <> true для NULL даёт UNKNOWN, а WHERE оставляет только TRUE. Поэтому строка с неизвестным статусом не попадает в отчёт, хотя пользователь считает её неактивной.
+
+  Как исправить. Если NULL означает «не активен», используйте is_active IS NOT TRUE или coalesce(is_active, false) = false. Если NULL означает «статус неизвестен», вынесите его в отдельную категорию и не смешивайте с false. После CREATE OR REPLACE VIEW сверьте количество строк.
+
+  Как не допустить. Явно опишите смысл NULL в boolean-полях и используйте IS TRUE/IS NOT TRUE там, где важна трёхзначная логика. Добавляйте тесты на true, false и NULL.
+
+  Полезные команды.
+  SELECT id, is_active, is_active <> true AS old_filter FROM walrus_jr_bool.accounts; — покажет NULL в старом условии.
+  SELECT count(*) FROM walrus_jr_bool.accounts WHERE is_active IS NOT TRUE; — вернёт 2.
+  CREATE OR REPLACE VIEW walrus_jr_bool.inactive_accounts AS SELECT id FROM walrus_jr_bool.accounts WHERE is_active IS NOT TRUE; — исправит отчёт.
+
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        DROP SCHEMA IF EXISTS walrus_jr_bool CASCADE;
+        CREATE SCHEMA walrus_jr_bool;
+        CREATE TABLE walrus_jr_bool.accounts (id int PRIMARY KEY, is_active boolean);
+        INSERT INTO walrus_jr_bool.accounts VALUES (1, true), (2, false), (3, NULL);
+        CREATE VIEW walrus_jr_bool.inactive_accounts AS
+          SELECT id FROM walrus_jr_bool.accounts WHERE is_active <> true;
+      END;
+      $walrus$;
+
+detect:
+  - type: sql
+    target: primary
+    query: SELECT count(*) FROM walrus_jr_bool.inactive_accounts
+    expect_not: "2"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Сравни true, false и NULL в accounts и результат условия is_active <> true."
+  - "NULL <> true даёт UNKNOWN, а WHERE не пропускает UNKNOWN."
+  - "Используй is_active IS NOT TRUE, если NULL тоже считается неактивным."
+
+resolve:
+  - type: sql
+    target: primary
+    query: DROP SCHEMA IF EXISTS walrus_jr_bool CASCADE

@@ -1,0 +1,66 @@
+# Walrus :: DCS/Patroni, pause не даёт применить конфиг
+#
+# Кластер в maintenance mode, в DCS записан max_connections=90, но PostgreSQL
+# продолжает работать с 100. Pause задерживает применение изменений Patroni.
+
+id: 93
+grade: middle
+category: dcs
+title: patroni-paused-config-not-applied
+description: "После изменения max_connections в DCS до 90 PostgreSQL продолжает работать с max_connections = 100, а patronictl list показывает Maintenance mode: on."
+solution: |
+  Почему возникает. Кластер переведён в maintenance mode, поэтому Patroni не применяет изменения конфигурации к PostgreSQL. В DCS уже записано max_connections = 90, но работающий postmaster всё ещё использует 100. Внешне конфиг изменён, а фактическое поведение осталось прежним.
+
+  Как исправить. Проверьте patronictl show-config и SHOW max_connections: значения расходятся. Снимите паузу через patronictl resume --wait и дождитесь применения конфигурации; если параметр требует рестарта, Patroni покажет pending_restart. Перед изменениями убедитесь, что maintenance mode выключен.
+
+  Как не допустить. Не оставляйте кластер в maintenance mode после работ и проверяйте не только show-config, но и фактическое значение в PostgreSQL. В runbook фиксируйте порядок: снять pause, применить конфиг, проверить show-config и SHOW параметра, затем закрыть работу.
+
+  Полезные команды.
+  patronictl show-config — покажет max_connections: 90 в DCS.
+  SHOW max_connections; — покажет фактическое значение 100 в работающем PostgreSQL.
+  patronictl resume --wait — снимет maintenance mode и позволит Patroni применить конфигурацию.
+  SELECT name, setting, pending_restart FROM pg_settings WHERE name = 'max_connections'; — покажет, применён ли параметр и нужен ли рестарт.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl pause --wait
+      patronictl edit-config walrus -p max_connections=90 --force
+
+detect:
+  - type: shell
+    target: primary
+    cmd: |
+      dcs=$(patronictl show-config 2>/dev/null | awk '/max_connections:/ {print $2; exit}')
+      live=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -p 5432 -U postgres -d postgres -tAc 'show max_connections' 2>/dev/null) || true
+      if [ "$dcs" = "90" ] && [ "$live" = "100" ]; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Сравни patronictl show-config и фактический SHOW max_connections."
+  - "В DCS уже 90, но работающий PostgreSQL всё ещё использует 100."
+  - "Сними maintenance mode через patronictl resume --wait и проверь применение параметра."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_connections=100 --force || true
+      patronictl resume --wait || true
+      i=0
+      while [ "$i" -lt 15 ]; do
+        dcs=$(patronictl show-config 2>/dev/null | awk '/max_connections:/ {print $2; exit}')
+        if [ "$dcs" = "100" ]; then echo 'config restored'; exit 0; fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo 'config still changed'
+      exit 0

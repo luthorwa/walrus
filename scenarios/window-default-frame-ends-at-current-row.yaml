@@ -1,4 +1,4 @@
-id: 64
+id: 63
 grade: middle
 category: sql-correctness
 title: window-default-frame-ends-at-current-row

@@ -1,0 +1,72 @@
+# Walrus :: DCS/Patroni, REST API лидера не отвечает
+#
+# Patroni на текущем primary замораживается SIGSTOP. PostgreSQL продолжает
+# работать, но HAProxy не может проверить /primary и 5000 остаётся без бэкенда.
+
+id: 94
+grade: middle
+category: dcs
+title: patroni-rest-api-down
+description: "HAProxy:5000 перестаёт подключаться, хотя PostgreSQL напрямую отвечает: REST API Patroni на текущем primary не отвечает."
+solution: |
+  Почему возникает. Процесс Patroni на узле-лидере остановлен SIGSTOP. PostgreSQL при этом продолжает работать, но REST API на порту 8008 замирает. HAProxy проверяет готовность primary через GET /primary и, не получив ответ, помечает сервер DOWN, поэтому 5000 остаётся без бэкенда.
+
+  Как исправить. Сравните прямой psql к primary и psql через 5000: прямой работает, через HAProxy нет. Проверьте curl http://<primary>:8008/patroni и ps на узле: состояние T означает SIGSTOP. Снимите остановку через pkill -CONT -x patroni и дождитесь, пока 5000 снова начнёт подключаться.
+
+  Как не допустить. Мониторьте REST API Patroni отдельно от PostgreSQL и настройте алерт на 5000 без UP-бэкенда. Не используйте SIGSTOP для Patroni в production; для плановых остановок применяйте штатные команды Patroni.
+
+  Полезные команды.
+  curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8008/patroni — проверит REST API на узле.
+  docker exec walrus-pg1 ps -o pid,stat,args -C patroni — состояние T означает SIGSTOP.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -p 5000 -U postgres -c 'select 1' — покажет недоступность через HAProxy.
+  docker exec walrus-pg1 pkill -CONT -x patroni — снимет остановку; затем проверьте 5000 и patronictl list.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: pkill -STOP -x patroni || echo 'patroni not found'
+
+detect:
+  - type: shell
+    target: primary
+    cmd: |
+      if ! curl -s --max-time 2 -o /dev/null http://127.0.0.1:8008/patroni \
+        && pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Сравни прямой psql к primary и psql через HAProxy:5000."
+  - "PostgreSQL жив, но REST Patroni на 8008 не отвечает."
+  - "Посмотри ps -o pid,stat,args -C patroni: T означает SIGSTOP; сними его через pkill -CONT."
+
+resolve:
+  - type: shell
+    target: walrus-pg1
+    cmd: pkill -CONT -x patroni || echo 'patroni not found'
+  - type: shell
+    target: walrus-pg2
+    cmd: pkill -CONT -x patroni || echo 'patroni not found'
+  - type: shell
+    target: walrus-pg3
+    cmd: pkill -CONT -x patroni || echo 'patroni not found'
+  - type: shell
+    target: primary
+    cmd: |
+      i=0
+      while [ "$i" -lt 15 ]; do
+        if curl -s --max-time 2 -o /dev/null http://127.0.0.1:8008/patroni; then
+          echo 'patroni REST restored'
+          exit 0
+        fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo 'patroni REST still down'
+      exit 0

@@ -31,7 +31,7 @@
 # поднимают до 50000 одной строкой в detect - время прогона вырастет
 # пропорционально.
 
-id: 73
+id: 79
 grade: senior
 category: ops-incident
 title: transaction-id-wraparound-risk

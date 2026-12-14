@@ -1,4 +1,4 @@
-id: 43
+id: 46
 grade: middle
 category: sql-correctness
 title: partition-column-type-wrapped-breaks-pruning

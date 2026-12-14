@@ -11,7 +11,7 @@
 # по умолчанию равен 5 и через reserve_pool_timeout (5s) маскирует исчерпание.
 # Поэтому сценарий явно выставляет reserve_pool_size=0.
 
-id: 66
+id: 83
 grade: middle
 category: connection-pooling
 title: pgbouncer-pool-exhausted

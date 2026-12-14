@@ -1,0 +1,51 @@
+# Walrus :: junior SQL, count(column) не считает NULL
+
+id: 8
+grade: junior
+category: sql-correctness
+title: count-column-skips-null-status
+description: "Сводка walrus_jr_count.summary показывает total = 2, хотя в таблице tasks четыре строки: у двух status пустой."
+solution: |
+  Почему возникает. Функция count(column) считает только непустые значения. В tasks две строки имеют status = NULL, поэтому count(status) возвращает 2, а не количество строк. Для пользователя это выглядит как потерянные заявки.
+
+  Как исправить. Если нужен общий размер выборки, используйте count(*). Если нужен именно подсчёт заполненных статусов, назовите столбец явно, например count(status) AS with_status, и добавьте отдельный count(*) AS total. Проверьте сводку после CREATE OR REPLACE VIEW.
+
+  Как не допустить. В отчётах явно называйте смысл каждого счётчика и покрывайте тестами строки с NULL. Не используйте count(column), когда ожидается количество строк.
+
+  Полезные команды.
+  SELECT count(*) AS total, count(status) AS with_status FROM walrus_jr_count.tasks; — покажет разницу 4 и 2.
+  SELECT * FROM walrus_jr_count.tasks ORDER BY id; — покажет строки с NULL.
+  CREATE OR REPLACE VIEW walrus_jr_count.summary AS SELECT count(*) AS total FROM walrus_jr_count.tasks; — вернёт 4.
+
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        DROP SCHEMA IF EXISTS walrus_jr_count CASCADE;
+        CREATE SCHEMA walrus_jr_count;
+        CREATE TABLE walrus_jr_count.tasks (id int PRIMARY KEY, status text);
+        INSERT INTO walrus_jr_count.tasks VALUES (1, 'done'), (2, 'done'), (3, NULL), (4, 'open');
+        CREATE VIEW walrus_jr_count.summary AS
+          SELECT count(status) AS total FROM walrus_jr_count.tasks;
+      END;
+      $walrus$;
+
+detect:
+  - type: sql
+    target: primary
+    query: SELECT total FROM walrus_jr_count.summary
+    expect_not: "4"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Сравни count(*) и count(status) на таблице tasks."
+  - "count(status) не считает NULL — это и есть причина."
+  - "Для количества строк используй count(*)."
+
+resolve:
+  - type: sql
+    target: primary
+    query: DROP SCHEMA IF EXISTS walrus_jr_count CASCADE

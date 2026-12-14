@@ -1,4 +1,4 @@
-id: 31
+id: 37
 grade: middle
 category: sql-correctness
 title: jsonb-expression-index-mismatch

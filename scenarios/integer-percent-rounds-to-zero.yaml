@@ -1,0 +1,51 @@
+# Walrus :: junior SQL, целочисленное деление в проценте
+
+id: 12
+grade: junior
+category: sql-correctness
+title: integer-percent-rounds-to-zero
+description: "Отчёт walrus_jr_percent.progress показывает pct = 0 при done = 1 и total = 4, хотя ожидается 25."
+solution: |
+  Почему возникает. Оба столбца целочисленные, поэтому выражение done / total сначала выполняет целочисленное деление: 1 / 4 даёт 0, и только потом умножается на 100. В результате процент всегда округляется вниз до нуля.
+
+  Как исправить. Приведите числитель к numeric до деления: done * 100.0 / total или done::numeric / total * 100. После CREATE OR REPLACE VIEW проверьте pct для нескольких значений, включая 1/3 и 0.
+
+  Как не допустить. В вычислениях процентов и средних всегда используйте numeric или явный cast. Добавляйте тесты на значения меньше единицы, где целочисленное деление особенно заметно.
+
+  Полезные команды.
+  SELECT done, total, done / total AS integer_div, done * 100.0 / total AS real_pct FROM walrus_jr_percent.metrics; — покажет 0 и 25.
+  SELECT pg_typeof(done), pg_typeof(total) FROM walrus_jr_percent.metrics; — подтвердит integer-типы.
+  CREATE OR REPLACE VIEW walrus_jr_percent.progress AS SELECT round(done * 100.0 / total, 0)::int AS pct FROM walrus_jr_percent.metrics; — исправит отчёт.
+
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        DROP SCHEMA IF EXISTS walrus_jr_percent CASCADE;
+        CREATE SCHEMA walrus_jr_percent;
+        CREATE TABLE walrus_jr_percent.metrics (done int NOT NULL, total int NOT NULL);
+        INSERT INTO walrus_jr_percent.metrics VALUES (1, 4);
+        CREATE VIEW walrus_jr_percent.progress AS
+          SELECT done / total * 100 AS pct FROM walrus_jr_percent.metrics;
+      END;
+      $walrus$;
+
+detect:
+  - type: sql
+    target: primary
+    query: SELECT pct FROM walrus_jr_percent.progress
+    expect_not: "25"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Посмотри типы done и total и результат выражения done / total."
+  - "Целочисленное деление 1 / 4 даёт 0, а не 0.25."
+  - "Приведи числитель к numeric до деления."
+
+resolve:
+  - type: sql
+    target: primary
+    query: DROP SCHEMA IF EXISTS walrus_jr_percent CASCADE

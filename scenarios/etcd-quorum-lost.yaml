@@ -13,9 +13,9 @@
 # кворума всё равно отвечает (с ошибкой no leader), а замороженный уходит
 # в таймаут. Меньше двух отвечающих = кворума нет.
 
-id: 76
+id: 95
 grade: senior
-category: ops-incident
+category: dcs
 title: etcd-quorum-lost
 description: "В etcd-кластере отвечает только один член из трёх: walrus connect etcd показывает 1/3, patronictl list завершается ошибками DCS. PostgreSQL через HAProxy:5000 сначала отдаёт запросы, но failover и изменения конфигурации Patroni не проходят."
 solution: |

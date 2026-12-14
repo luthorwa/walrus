@@ -1,4 +1,4 @@
-id: 13
+id: 23
 grade: middle
 category: sql-correctness
 title: composite-fk-match-simple-skips-partial-null

@@ -1,0 +1,51 @@
+# Walrus :: junior SQL, текстовая сортировка числовых id
+
+id: 17
+grade: junior
+category: sql-correctness
+title: order-by-text-sorts-numbers-wrong
+description: "Отчёт walrus_jr_sort.ordered выводит счета в порядке 10, 100, 2, хотя ожидается 2, 10, 100."
+solution: |
+  Почему возникает. Идентификаторы счетов хранятся в текстовом столбце, поэтому ORDER BY id сортирует их лексикографически: строка '10' идёт раньше '2'. Для человека это выглядит как неправильная нумерация, хотя база сортирует ровно так, как её попросили.
+
+  Как исправить. Приведите идентификатор к числу в ORDER BY: ORDER BY id::int, либо храните номер в numeric/integer-столбце. После CREATE OR REPLACE VIEW проверьте первые строки отчёта и убедитесь, что порядок стал 2, 10, 100.
+
+  Как не допустить. Не сортируйте числовые идентификаторы как текст. Если номер действительно текстовый (префиксы, ведущие нули), добавьте отдельный числовой ключ сортировки и тест на порядок.
+
+  Полезные команды.
+  SELECT id, pg_typeof(id) FROM walrus_jr_sort.invoices ORDER BY id; — покажет текстовый тип и текущий порядок 10, 100, 2.
+  SELECT id FROM walrus_jr_sort.invoices ORDER BY id::int; — правильный числовой порядок.
+  CREATE OR REPLACE VIEW walrus_jr_sort.ordered AS SELECT id, amount FROM walrus_jr_sort.invoices ORDER BY id::int; — исправит отчёт.
+
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        DROP SCHEMA IF EXISTS walrus_jr_sort CASCADE;
+        CREATE SCHEMA walrus_jr_sort;
+        CREATE TABLE walrus_jr_sort.invoices (id text PRIMARY KEY, amount int NOT NULL);
+        INSERT INTO walrus_jr_sort.invoices VALUES ('2', 20), ('10', 100), ('100', 1000);
+        CREATE VIEW walrus_jr_sort.ordered AS
+          SELECT id, amount FROM walrus_jr_sort.invoices ORDER BY id;
+      END;
+      $walrus$;
+
+detect:
+  - type: sql
+    target: primary
+    query: SELECT id FROM walrus_jr_sort.ordered LIMIT 1
+    expect_not: "2"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Посмотри тип id и первые строки отчёта: SELECT id, pg_typeof(id) FROM walrus_jr_sort.ordered LIMIT 3."
+  - "Порядок 10, 100, 2 — это текстовая сортировка, а не числовая."
+  - "Приведи id к int в ORDER BY или измени тип столбца."
+
+resolve:
+  - type: sql
+    target: primary
+    query: DROP SCHEMA IF EXISTS walrus_jr_sort CASCADE

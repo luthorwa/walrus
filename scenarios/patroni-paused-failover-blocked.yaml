@@ -12,9 +12,9 @@
 # реальную доступность primary через HAProxy. Это не зависит от того, какой
 # узел был лидером до паузы.
 
-id: 77
+id: 96
 grade: senior
-category: ops-incident
+category: dcs
 title: patroni-paused-failover-blocked
 description: "Кластер Patroni переведён в maintenance mode, а PostgreSQL на текущем лидере остановлен: patronictl list продолжает показывать Leader, но pg_isready и psql через HAProxy:5000 не подключаются, реплики не повышаются."
 solution: |

@@ -1,4 +1,4 @@
-id: 38
+id: 43
 grade: middle
 category: sql-correctness
 title: natural-key-duplicates-after-merge

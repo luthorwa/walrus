@@ -333,7 +333,11 @@ func categoryDisplayName(cat string) string {
 	case "sql-correctness":
 		return "SQL"
 	case "connection-pooling":
-		return "POOLING"
+		return "PGBOUNCER"
+	case "haproxy":
+		return "HAPROXY"
+	case "dcs":
+		return "DCS"
 	default:
 		return cat
 	}
@@ -348,7 +352,11 @@ func categoryAliases(cat string) []string {
 	case "sql-correctness":
 		return []string{"sql"}
 	case "connection-pooling":
-		return []string{"connection-poolings", "pgbouncer", "pooling"}
+		return []string{"connection-poolings", "pgbouncer", "pooling", "pool"}
+	case "haproxy":
+		return []string{"haproxy", "lb", "load-balancer"}
+	case "dcs":
+		return []string{"dcs", "etcd", "patroni"}
 	default:
 		return nil
 	}

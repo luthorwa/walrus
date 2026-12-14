@@ -13,7 +13,7 @@
 # серверное соединение, и SET "работает". Поэтому сценарий явно запускает
 # grabber, который занимает освободившееся соединение.
 
-id: 68
+id: 86
 grade: middle
 category: connection-pooling
 title: pgbouncer-session-state-lost

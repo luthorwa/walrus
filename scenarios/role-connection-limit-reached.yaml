@@ -1,0 +1,63 @@
+# Walrus :: junior OPS, лимит соединений на роль
+#
+# Роль walrus_jr_conn имеет CONNECTION LIMIT 1. Одна сессия держит pg_sleep,
+# вторая получает FATAL: too many connections for role.
+
+id: 69
+grade: junior
+category: ops-incident
+title: role-connection-limit-reached
+description: "Под ролью walrus_jr_conn вторая сессия получает FATAL: too many connections for role, хотя в pg_stat_activity видна только одна долгая сессия этой роли."
+solution: |
+  Почему возникает. У роли walrus_jr_conn задан CONNECTION LIMIT 1, а одна сессия уже занята pg_sleep. PostgreSQL считает лимит по роли, поэтому второе подключение отклоняется до выполнения запроса, даже если общий max_connections далёк от исчерпания.
+
+  Как исправить. Проверьте pg_roles.rolconnlimit и активные сессии роли в pg_stat_activity. Если долгая сессия забыта, завершите её через pg_terminate_backend или дождитесь окончания. Если лимит выставлен ошибочно, измените его через ALTER ROLE ... CONNECTION LIMIT N, затем проверьте новое подключение.
+
+  Как не допустить. Не ставьте роли слишком маленький CONNECTION LIMIT без расчёта пула и фоновых задач. Ограничивайте время жизни сессий через idle_in_transaction_session_timeout/statement_timeout и мониторьте количество соединений по ролям.
+
+  Полезные команды.
+  SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname = 'walrus_jr_conn'; — покажет лимит роли.
+  SELECT pid, usename, state, query FROM pg_stat_activity WHERE usename = 'walrus_jr_conn'; — покажет занятую сессию.
+  SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_conn'; — освободит слот; после этого можно менять лимит.
+  ALTER ROLE walrus_jr_conn CONNECTION LIMIT 5; — увеличит лимит, если он был выставлен ошибочно.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_conn';
+      DROP ROLE IF EXISTS walrus_jr_conn;
+      CREATE ROLE walrus_jr_conn LOGIN CONNECTION LIMIT 1 PASSWORD 'walrus';
+      SQL
+      setsid env PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_jr_conn -d postgres -c 'select pg_sleep(600)' >/tmp/walrus_jr_conn.log 2>&1 &
+      sleep 1
+
+detect:
+  - type: shell
+    target: primary
+    cmd: |
+      out=$(PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_jr_conn -d postgres -tAc 'select 1' 2>&1) || true
+      if echo "$out" | grep -q 'too many connections for role'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Посмотри rolconnlimit у роли и активные сессии: SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname='walrus_jr_conn'."
+  - "Одна сессия роли уже занята pg_sleep, а лимит равен 1."
+  - "Освободи сессию через pg_terminate_backend или измени CONNECTION LIMIT."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_conn';
+      DROP ROLE IF EXISTS walrus_jr_conn;
+      SQL

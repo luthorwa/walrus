@@ -1,0 +1,62 @@
+# Walrus :: junior OPS, роль с default_transaction_read_only
+
+id: 70
+grade: junior
+category: ops-incident
+title: role-default-read-only
+description: "Приложение под ролью walrus_jr_ro при записи в walrus_jr_ro_probe получает cannot execute INSERT in a read-only transaction, хотя кластер не находится в recovery."
+solution: |
+  Почему возникает. Для роли walrus_jr_ro задан default_transaction_read_only = on. PostgreSQL автоматически открывает каждую транзакцию этой роли в режиме только чтения, поэтому INSERT отклоняется даже на обычном primary.
+
+  Как исправить. Проверьте rolconfig у роли и SHOW default_transaction_read_only от её имени. Если запись должна работать, выполните ALTER ROLE walrus_jr_ro RESET default_transaction_read_only или явно выставите off. После изменения проверьте INSERT под этой ролью.
+
+  Как не допустить. Не включайте read-only на роли, которой нужны записи; для отчётных ролей используйте отдельные учётные записи. Добавьте тест на запись под каждой прикладной ролью и проверяйте pg_roles.rolconfig после миграций.
+
+  Полезные команды.
+  SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_jr_ro'; — покажет default_transaction_read_only.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_jr_ro -d postgres -c 'INSERT INTO walrus_jr_ro_probe VALUES (1)'; — воспроизведёт read-only error.
+  ALTER ROLE walrus_jr_ro RESET default_transaction_read_only; — вернёт обычный режим записи.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_ro';
+      DROP TABLE IF EXISTS public.walrus_jr_ro_probe;
+      DROP ROLE IF EXISTS walrus_jr_ro;
+      CREATE ROLE walrus_jr_ro LOGIN PASSWORD 'walrus';
+      ALTER ROLE walrus_jr_ro SET default_transaction_read_only = on;
+      CREATE TABLE public.walrus_jr_ro_probe (id int);
+      GRANT INSERT ON public.walrus_jr_ro_probe TO walrus_jr_ro;
+      SQL
+
+detect:
+  - type: shell
+    target: primary
+    cmd: |
+      out=$(PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_jr_ro -d postgres -tAc 'INSERT INTO public.walrus_jr_ro_probe VALUES (1)' 2>&1) || true
+      if echo "$out" | grep -q 'read-only transaction'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Проверь настройки роли: SELECT rolname, rolconfig FROM pg_roles WHERE rolname='walrus_jr_ro'."
+  - "default_transaction_read_only = on заставляет каждую транзакцию роли быть read-only."
+  - "Сбрось настройку: ALTER ROLE walrus_jr_ro RESET default_transaction_read_only."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_ro';
+      DROP TABLE IF EXISTS public.walrus_jr_ro_probe;
+      DROP ROLE IF EXISTS walrus_jr_ro;
+      SQL

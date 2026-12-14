@@ -1,0 +1,60 @@
+# Walrus :: junior SQL, конкатенация с NULL
+
+id: 7
+grade: junior
+category: sql-correctness
+title: concat-null-hides-full-name
+description: "В списке walrus_jr_name.contacts_full у контакта Ann Lee full_name пустой, хотя first_name и last_name заполнены."
+solution: |
+  Почему возникает. Оператор || возвращает NULL, если хотя бы один операнд NULL. У Ann не заполнено отчество, поэтому выражение first_name || ' ' || middle_name || ' ' || last_name целиком становится NULL, хотя имя и фамилия есть.
+
+  Как исправить. Используйте concat_ws(' ', first_name, middle_name, last_name): он пропускает NULL и не добавляет лишние пробелы. Альтернатива — coalesce(middle_name, '') внутри ||. После CREATE OR REPLACE VIEW проверьте, что full_name заполнен у всех трёх контактов.
+
+  Как не допустить. Для склейки необязательных полей используйте concat_ws и тестируйте строки с NULL. Не считайте, что NULL в конкатенации ведёт себя как пустая строка.
+
+  Полезные команды.
+  SELECT id, first_name, middle_name, last_name, first_name || ' ' || middle_name || ' ' || last_name AS broken FROM walrus_jr_name.contacts; — покажет NULL у Ann.
+  SELECT concat_ws(' ', first_name, middle_name, last_name) FROM walrus_jr_name.contacts; — покажет корректные имена.
+  CREATE OR REPLACE VIEW walrus_jr_name.contacts_full AS SELECT id, concat_ws(' ', first_name, middle_name, last_name) AS full_name FROM walrus_jr_name.contacts; — исправит представление.
+
+inject:
+  - type: sql
+    target: primary
+    query: |
+      DO $walrus$
+      BEGIN
+        DROP SCHEMA IF EXISTS walrus_jr_name CASCADE;
+        CREATE SCHEMA walrus_jr_name;
+        CREATE TABLE walrus_jr_name.contacts (
+          id int PRIMARY KEY,
+          first_name text NOT NULL,
+          middle_name text,
+          last_name text NOT NULL
+        );
+        INSERT INTO walrus_jr_name.contacts VALUES
+          (1, 'Ann', NULL, 'Lee'),
+          (2, 'Bob', 'Q', 'Ray'),
+          (3, 'Cara', 'M', 'Diaz');
+        CREATE VIEW walrus_jr_name.contacts_full AS
+          SELECT id, first_name || ' ' || middle_name || ' ' || last_name AS full_name
+          FROM walrus_jr_name.contacts;
+      END;
+      $walrus$;
+
+detect:
+  - type: sql
+    target: primary
+    query: SELECT count(*) FROM walrus_jr_name.contacts_full WHERE full_name IS NULL
+    expect_not: "0"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Посмотри строки contacts и значение full_name у Ann."
+  - "Оператор || с NULL возвращает NULL, а не пустую строку."
+  - "Используй concat_ws(' ', first_name, middle_name, last_name)."
+
+resolve:
+  - type: sql
+    target: primary
+    query: DROP SCHEMA IF EXISTS walrus_jr_name CASCADE

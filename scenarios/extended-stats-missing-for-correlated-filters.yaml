@@ -1,4 +1,4 @@
-id: 23
+id: 65
 grade: senior
 category: sql-correctness
 title: extended-stats-missing-for-correlated-filters

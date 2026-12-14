@@ -1,0 +1,77 @@
+# Walrus :: PgBouncer, max_db_connections ограничивает пул глобально
+#
+# default_pool_size остаётся 20, но max_db_connections = 1 ограничивает все
+# серверные соединения к базе postgres. Второй клиент ждёт и получает
+# query_wait_timeout.
+
+id: 82
+grade: middle
+category: connection-pooling
+title: pgbouncer-max-db-connections
+description: "Второй клиент через PgBouncer на 6432 не получает соединение: после двух секунд ожидания приходит query_wait_timeout, хотя default_pool_size в конфиге равен 20."
+solution: |
+  Почему возникает. default_pool_size задаёт размер пула на пару user/database, но max_db_connections ограничивает общее число серверных соединений к базе. Здесь max_db_connections = 1, поэтому после занятия единственного соединения остальные клиенты ждут в очереди и падают по query_wait_timeout, хотя формально пул рассчитан на 20.
+
+  Как исправить. Посмотрите SHOW CONFIG: max_db_connections и query_wait_timeout. В SHOW POOLS найдите sv_active и cl_waiting, в pg_stat_activity — держателя соединения. Уберите или увеличьте max_db_connections, верните query_wait_timeout = 30, сохраните владельца/права файла и сделайте RELOAD.
+
+  Как не допустить. Не смешивайте default_pool_size и max_db_connections: первый считается на пару user/database, второй — на базу целиком. Проверяйте оба лимита при расчёте пула и настройте алерт на cl_waiting/query_wait_timeout.
+
+  Полезные команды.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW CONFIG" — покажет max_db_connections, default_pool_size и query_wait_timeout.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -c "SHOW POOLS" — покажет ожидание клиентов и занятые серверные соединения.
+  psql -h 127.0.0.1 -p 6432 -U walrus_admin -d postgres -c "SELECT pid, application_name, query FROM pg_stat_activity WHERE application_name = 'walrus_pgb_db_holder'" — найдёт держателя.
+  sed -i '/^max_db_connections = /d' /etc/pgbouncer/pgbouncer.ini — уберёт глобальный лимит; затем chown/chmod и RELOAD.
+
+inject:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      set -eu
+      export PGPASSWORD=walrus_admin
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+      sed -i '/^max_db_connections = /d' /etc/pgbouncer/pgbouncer.ini
+      sed -i '/^\[pgbouncer\]/a max_db_connections = 1' /etc/pgbouncer/pgbouncer.ini
+      sed -i 's/^query_wait_timeout = .*/query_wait_timeout = 2/' /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+      psql -X -w -h 127.0.0.1 -p 6432 -U walrus_admin -d pgbouncer -tAc "RELOAD"
+      PGAPPNAME=walrus_pgb_db_holder setsid psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d postgres \
+        -c "SELECT pg_sleep(600) /* walrus_pgb_db_holder */" \
+        >/tmp/walrus_pgb_db.log 2>&1 &
+      sleep 2
+
+detect:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      out=$(PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d postgres -tAc 'select 1' 2>&1) || true
+      if echo "$out" | grep -q 'query_wait_timeout'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Сравни default_pool_size и max_db_connections в SHOW CONFIG."
+  - "default_pool_size=20 не помогает, если max_db_connections=1 ограничивает базу целиком."
+  - "Убери max_db_connections, верни query_wait_timeout=30 и сделай RELOAD."
+
+resolve:
+  - type: shell
+    target: pgbouncer
+    cmd: |
+      pkill -x psql 2>/dev/null || true
+      sleep 1
+      sed -i '/^max_db_connections = /d' /etc/pgbouncer/pgbouncer.ini
+      sed -i 's/^query_wait_timeout = .*/query_wait_timeout = 30/' /etc/pgbouncer/pgbouncer.ini
+      chown postgres:postgres /etc/pgbouncer/pgbouncer.ini
+      chmod 0640 /etc/pgbouncer/pgbouncer.ini
+      PGPASSWORD=walrus_admin psql -X -w -h 127.0.0.1 -p 6432 \
+        -U walrus_admin -d pgbouncer -tAc "RELOAD"

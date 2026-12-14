@@ -21,7 +21,7 @@
 #
 # Детали и обоснование выбора detect - в scenarios/NOTES.md.
 
-id: 3
+id: 77
 grade: senior
 category: ops-incident
 title: max-connections-exhausted

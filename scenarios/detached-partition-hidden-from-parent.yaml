@@ -1,4 +1,4 @@
-id: 17
+id: 27
 grade: middle
 category: sql-correctness
 title: detached-partition-hidden-from-parent

@@ -1,0 +1,70 @@
+# Walrus :: HAProxy, primary-бэкенд смотрит на реплики
+#
+# В конфиге primary-бэкенда health-check переведён с /primary на /replica.
+# HAProxy считает живыми реплики и отправляет 5000 на них.
+
+id: 89
+grade: middle
+category: haproxy
+title: haproxy-primary-routes-to-replicas
+description: "Через HAProxy:5000 подключение попадает на реплику: pg_is_in_recovery() возвращает true, а INSERT завершается ошибкой read-only, хотя прямой psql на primary работает."
+solution: |
+  Почему возникает. HAProxy определяет primary по ответу Patroni REST /primary, а не по роли PostgreSQL. В primary-бэкенде health-check заменён на /replica, поэтому реплики проходят проверку, а настоящий primary получает 503. Порт 5000 начинает балансировать трафик на реплики, где запись запрещена.
+
+  Как исправить. Посмотрите stats HAProxy: у walrus_primary серверы-реплики помечены UP. Проверьте option httpchk в primary-бэкенде, верните GET /primary, прогоните haproxy -c и перезагрузите через SIGHUP. Дождитесь, пока pg_is_in_recovery() через 5000 вернёт false.
+
+  Как не допустить. Храните конфиг HAProxy в конфиг-менеджменте и проверяйте health-check пути в тестах. Настройте алерт на запись в read-only через 5000 и на несоответствие роли Patroni и бэкенда.
+
+  Полезные команды.
+  curl -s 'http://127.0.0.1:7000/;csv' | awk -F, '$1=="walrus_primary" && $2 ~ /^pg[0-9]+$/ {print $2, $18}' — покажет, что в primary-бэкенде UP у реплик.
+  grep -n 'httpchk' /etc/haproxy/haproxy.cfg — покажет подменённый путь health-check.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -p 5000 -U postgres -tAc 'select pg_is_in_recovery()' — вернёт true, пока 5000 идёт на реплику.
+  kill -HUP $(cat /var/lib/haproxy/haproxy.pid) — перезагрузит HAProxy после возврата /primary.
+
+inject:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      cp /etc/haproxy/haproxy.cfg /tmp/haproxy.cfg.bak
+      sed -i 's|^    option httpchk GET /primary$|    option httpchk GET /replica|' /etc/haproxy/haproxy.cfg
+      haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      kill -HUP $(cat /var/lib/haproxy/haproxy.pid)
+
+detect:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      out=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -p 5000 \
+        -U postgres -d postgres -tAc 'select pg_is_in_recovery()' 2>/dev/null) || true
+      if [ "$out" = "t" ]; then echo true; else echo false; fi
+      exit 0
+    expect: "true"
+    poll_interval: 3s
+    timeout: 45s
+
+hints:
+  - "Проверь stats HAProxy и роль серверов в бэкенде walrus_primary."
+  - "Если через 5000 pg_is_in_recovery() = true, HAProxy ведёт на реплику."
+  - "Сравни option httpchk у primary и replicas: health-check primary должен смотреть /primary."
+
+resolve:
+  - type: shell
+    target: walrus-haproxy
+    cmd: |
+      if [ -f /tmp/haproxy.cfg.bak ]; then
+        cp /tmp/haproxy.cfg.bak /etc/haproxy/haproxy.cfg
+      else
+        sed -i 's|^    option httpchk GET /replica$|    option httpchk GET /primary|' /etc/haproxy/haproxy.cfg
+      fi
+      haproxy -c -q -f /etc/haproxy/haproxy.cfg
+      kill -HUP $(cat /var/lib/haproxy/haproxy.pid)
+      i=0
+      while [ "$i" -lt 20 ]; do
+        out=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -p 5000 \
+          -U postgres -d postgres -tAc 'select pg_is_in_recovery()' 2>/dev/null) || true
+        if [ "$out" = "f" ]; then echo 'primary restored'; exit 0; fi
+        i=$((i + 1))
+        sleep 2
+      done
+      echo 'primary still not restored'
+      exit 0

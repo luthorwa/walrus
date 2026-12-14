@@ -23,7 +23,7 @@
 # 4. detect.timeout ≤ 45s для сценариев с заморозкой walreceiver:
 # wal_sender_timeout=60s рвёт соединение, и симптом исчезает сам.
 
-id: 1
+id: 68
 grade: junior
 category: ops-incident
 title: replication-lag

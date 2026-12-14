@@ -17,7 +17,7 @@
 # 100000 даёт порядка 10 в 10 строк - это минуты счёта без записи на диск и
 # без WAL.
 
-id: 75
+id: 76
 grade: middle
 category: ops-incident
 title: runaway-query-no-statement-timeout
