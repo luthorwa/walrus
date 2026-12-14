@@ -22,6 +22,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY embed.go docker-compose.yml ./
+COPY assets/logo/walrus-app-icon.svg assets/logo/walrus-app-icon-512.png assets/logo/walrus-app-icon-1024.png ./assets/logo/
 COPY cmd ./cmd
 COPY internal ./internal
 COPY provisioning ./provisioning

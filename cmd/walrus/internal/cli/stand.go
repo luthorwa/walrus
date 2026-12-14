@@ -43,7 +43,9 @@ func newStartCommand(opts *rootOptions) *cobra.Command {
 			if err := rejectReadonly("walrus start"); err != nil {
 				return err
 			}
-			return opts.manager(cmd.OutOrStdout()).Start(cmd.Context(), stand.StartOptions{
+			out := cmd.OutOrStdout()
+			printWelcome(out, useColor(out))
+			return opts.manager(out).Start(cmd.Context(), stand.StartOptions{
 				Build: build,
 				Pull:  pull,
 			})
@@ -77,7 +79,9 @@ func newRestartCommand(opts *rootOptions) *cobra.Command {
 			if err := rejectReadonly("walrus restart"); err != nil {
 				return err
 			}
-			return opts.manager(cmd.OutOrStdout()).Restart(cmd.Context())
+			out := cmd.OutOrStdout()
+			printWelcome(out, useColor(out))
+			return opts.manager(out).Restart(cmd.Context())
 		},
 	}
 }

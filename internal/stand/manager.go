@@ -16,6 +16,7 @@ import (
 	"github.com/luthorwa/walrus/internal/docker"
 	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/store"
+	"github.com/luthorwa/walrus/internal/termtext"
 )
 
 const (
@@ -349,7 +350,8 @@ func (m *Manager) Start(ctx context.Context, opts StartOptions) error {
 	}
 
 	if !opts.Build && !opts.Pull && m.alreadyReady(ctx, dir) {
-		fmt.Fprintf(out, "Стенд уже запущен и здоров.\nВеб-интерфейс: %s\n", m.webURL())
+		fmt.Fprintf(out, "Стенд уже запущен и здоров.\nВеб-интерфейс: %s\n",
+			termtext.Link(m.webURL(), termtext.ColorEnabled(out)))
 		return nil
 	}
 
@@ -367,7 +369,7 @@ func (m *Manager) Start(ctx context.Context, opts StartOptions) error {
 		return err
 	}
 	fmt.Fprintf(out, "\nСтенд готов.\nВеб-интерфейс: %s\nСценарии: walrus list; запуск: walrus run <id|title|random>\n",
-		m.webURL())
+		termtext.Link(m.webURL(), termtext.ColorEnabled(out)))
 	return nil
 }
 
@@ -464,6 +466,7 @@ func (m *Manager) Reset(ctx context.Context) error {
 	if err := m.WaitReady(ctx, true); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "\nСтенд пересоздан.\nВеб-интерфейс: %s\n", m.webURL())
+	fmt.Fprintf(out, "\nСтенд пересоздан.\nВеб-интерфейс: %s\n",
+		termtext.Link(m.webURL(), termtext.ColorEnabled(out)))
 	return nil
 }

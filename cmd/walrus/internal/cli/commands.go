@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/luthorwa/walrus/internal/desktop"
 	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/scenario"
 	"github.com/luthorwa/walrus/internal/stand"
@@ -34,8 +35,9 @@ type rootOptions struct {
 	in           io.Reader
 	out          io.Writer
 	errOut       io.Writer
-	stand        *stand.Manager // тестовая подмена lifecycle-менеджера
-	updateClient *update.Client // тестовая подмена updater'а
+	stand        *stand.Manager   // тестовая подмена lifecycle-менеджера
+	updateClient *update.Client   // тестовая подмена updater'а
+	desktop      *desktop.Manager // тестовая подмена менеджера ярлыка
 }
 
 func (o *rootOptions) manager(out io.Writer) *stand.Manager {
@@ -96,6 +98,7 @@ func runCLI(args []string, in io.Reader, out, errOut io.Writer) error {
 		newLintCommand(opts),
 		newVersionCommand(opts),
 		newUpdateCommand(opts),
+		newDesktopCommand(opts),
 	)
 
 	root.SetArgs(args)

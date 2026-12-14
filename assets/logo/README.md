@@ -16,8 +16,9 @@
 | `walrus-logo-vertical.svg` | компоновка мастер-файла: текст под иконкой | SVG, 1003×735 |
 | `walrus-logo-dark.svg` | инверсия: белая краска на `#0D0D0D` | SVG, 1861×475 |
 | `walrus-mascot-icon.svg` | голова без ноутбука (Mascot Icon, Head Only) | SVG, 1024×1024 |
-| `walrus-app-icon.svg` | белая голова на primary-squircle | SVG, 512×512 |
-| `walrus-app-icon-512.png` | она же растром | PNG 512×512, alpha |
+| `walrus-app-icon.svg` | белая голова на primary-фоне, полноразмерный синий квадрат без прозрачных полей | SVG, 512×512 |
+| `walrus-app-icon-512.png` | она же растром | PNG 512×512, без alpha |
+| `walrus-app-icon-1024.png` | она же для .icns macOS | PNG 1024×1024, без alpha |
 | `walrus-mono-positive.svg` | голова одним тоном, бумага прозрачная | SVG, 1024×1024 |
 | `walrus-mono-negative.svg` | белая голова + тёмные линии на `#0D0D0D` | SVG, 1024×1024 |
 | `favicon/favicon.svg` | голова, обрезанная по краске | SVG |
