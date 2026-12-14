@@ -343,7 +343,11 @@ func (c *Client) pool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 
 	p, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		return nil, fmt.Errorf("%w: пул для %s: %w", ErrQueryFailed, redactDSN(dsn), err)
+		redacted := redactDSN(dsn)
+		// Библиотека pgx кладёт исходный DSN в текст ошибки разбора, поэтому
+		// пароль из него нужно вычистить и внутри err, а не только в префиксе.
+		return nil, fmt.Errorf("%w: пул для %s: %w",
+			ErrQueryFailed, redacted, redactedError{err: err, dsn: dsn, safe: redacted})
 	}
 	c.pools[dsn] = p
 	return p, nil
@@ -429,17 +433,54 @@ func (c *Client) QueryRow(ctx context.Context, dsn string, query string, args ..
 	return result, nil
 }
 
+// redactedError сохраняет исходную ошибку для errors.Is/errors.As, но в
+// Error() не показывает пароль из DSN, который библиотека могла вставить в
+// собственное сообщение.
+type redactedError struct {
+	err  error
+	dsn  string
+	safe string
+}
+
+func (e redactedError) Error() string {
+	msg := e.err.Error()
+	if e.dsn == "" || e.dsn == e.safe {
+		return msg
+	}
+	return strings.ReplaceAll(msg, e.dsn, e.safe)
+}
+
+func (e redactedError) Unwrap() error { return e.err }
+
 // redactDSN вырезает пароль из DSN перед попаданием строки в текст ошибки:
 // ошибки уходят в лог сценария и в отчёт пользователю, пароль лаборатории там
-// не нужен. Невалидный DSN возвращается как есть -- лучше потерять маскировку,
-// чем исходную ошибку подключения.
+// не нужен. Если DSN не разбирается url.Parse (например, нечисловой порт),
+// маскируем userinfo вручную; строки без "@" возвращаются как есть.
 func redactDSN(dsn string) string {
 	u, err := url.Parse(dsn)
-	if err != nil || u.User == nil {
-		return dsn
+	if err == nil && u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword {
+			u.User = url.UserPassword(u.User.Username(), "xxxxx")
+		}
+		return u.Redacted()
 	}
-	if _, hasPassword := u.User.Password(); hasPassword {
-		u.User = url.UserPassword(u.User.Username(), "xxxxx")
+	if err != nil {
+		// Fallback для невалидного DSN: scheme://user:password@rest.
+		schemeEnd := strings.Index(dsn, "://")
+		if schemeEnd < 0 {
+			return dsn
+		}
+		rest := dsn[schemeEnd+3:]
+		at := strings.Index(rest, "@")
+		if at <= 0 {
+			return dsn
+		}
+		userinfo := rest[:at]
+		colon := strings.Index(userinfo, ":")
+		if colon < 0 {
+			return dsn
+		}
+		return dsn[:schemeEnd+3] + userinfo[:colon] + ":xxxxx" + rest[at:]
 	}
-	return u.Redacted()
+	return dsn
 }

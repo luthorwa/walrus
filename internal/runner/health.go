@@ -64,6 +64,11 @@ type patroniMember struct {
 	LagMB   *float64 `json:"Lag in MB"`
 }
 
+// execClient - минимальная часть docker.Client для опроса состояния стенда.
+type execClient interface {
+	Exec(ctx context.Context, containerName string, cmd []string) (stdout, stderr string, exitCode int, err error)
+}
+
 // ClusterHealth опрашивает Patroni через patronictl в контейнере - тем же
 // способом, что и CI/e2e стенда. Docker-сокет уже нужен движку, поэтому
 // отдельный HTTP-клиент к REST API не требуется.
@@ -71,7 +76,10 @@ func ClusterHealth(ctx context.Context, client *docker.Client) (Health, error) {
 	if client == nil {
 		return Health{}, fmt.Errorf("cluster health: docker client не задан")
 	}
+	return clusterHealth(ctx, client)
+}
 
+func clusterHealth(ctx context.Context, client execClient) (Health, error) {
 	etcd := clusterEtcdHealth(ctx, client)
 
 	var lastErr error
@@ -106,7 +114,7 @@ func ClusterHealth(ctx context.Context, client *docker.Client) (Health, error) {
 
 // clusterEtcdHealth опрашивает все три etcd из dcs1. Ошибка etcd не должна
 // ломать health Patroni: UI покажет, что доступно, а остальное пометит как 0/3.
-func clusterEtcdHealth(ctx context.Context, client *docker.Client) EtcdHealth {
+func clusterEtcdHealth(ctx context.Context, client execClient) EtcdHealth {
 	health := EtcdHealth{Total: etcdMemberTotal}
 	stdout, _, code, err := client.Exec(ctx, "walrus-dcs1", []string{
 		"etcdctl",

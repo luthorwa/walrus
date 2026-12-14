@@ -145,6 +145,8 @@ func (c *wsClient) close() {
 	c.closeMu.Do(func() {
 		c.closed.Store(true)
 		close(c.done)
-		_ = c.conn.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 	})
 }

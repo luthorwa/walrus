@@ -301,7 +301,7 @@ func matchCategory(token string, categories []string) (string, bool) {
 
 // categoryDisplayNames - короткие подписи для ошибок CLI. В YAML остаются
 // полные значения (ops-incident и т.п.), но пользователю показываем те же
-// имена, что и в вебе: OPS, SQL, POOLING.
+// имена, что и в вебе: OPS, SQL, PGBOUNCER, HAPROXY, DCS.
 func categoryDisplayNames(categories []string) []string {
 	out := make([]string, 0, len(categories))
 	for _, cat := range categories {
@@ -319,10 +319,14 @@ func categoryDisplayRank(name string) int {
 		return 0
 	case "SQL":
 		return 1
-	case "POOLING":
+	case "PGBOUNCER":
 		return 2
-	default:
+	case "HAPROXY":
 		return 3
+	case "DCS":
+		return 4
+	default:
+		return 5
 	}
 }
 

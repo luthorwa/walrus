@@ -9,8 +9,13 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	if err := cli.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "walrus: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }

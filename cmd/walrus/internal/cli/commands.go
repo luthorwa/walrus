@@ -35,7 +35,12 @@ type rootOptions struct {
 
 // Execute собирает root-команду и запускает её с обработкой SIGINT.
 func Execute() error {
-	opts := &rootOptions{in: os.Stdin, out: os.Stdout, errOut: os.Stderr}
+	return runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+}
+
+// runCLI - тестируемое ядро Execute: аргументы и потоки передаются явно.
+func runCLI(args []string, in io.Reader, out, errOut io.Writer) error {
+	opts := &rootOptions{in: in, out: out, errOut: errOut}
 
 	root := &cobra.Command{
 		Use:          "walrus",
@@ -67,6 +72,8 @@ func Execute() error {
 		newResetCommand(opts),
 		newLintCommand(opts),
 	)
+
+	root.SetArgs(args)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -172,7 +179,7 @@ func newRunCommand(opts *rootOptions) *cobra.Command {
   walrus run random SQL senior
   walrus run random Pooling --unresolved
 
-Категории: OPS, SQL, POOLING. Флаги -r/--resolved и -u/--unresolved
+Категории: OPS, SQL, PGBOUNCER, HAPROXY, DCS. Флаги -r/--resolved и -u/--unresolved
 ограничивают random по наличию рекорда: решённые или ещё не решённые.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -27,9 +27,14 @@ func TestRedactDSN(t *testing.T) {
 			want: "postgres://127.0.0.1:5432/postgres",
 		},
 		{
-			name: "невалидный DSN возвращается как есть",
+			name: "невалидный DSN без userinfo возвращается как есть",
 			dsn:  "://bad",
 			want: "://bad",
+		},
+		{
+			name: "невалидный порт: пароль всё равно маскируется",
+			dsn:  "postgres://user:secret@127.0.0.1:notaport/postgres",
+			want: "postgres://user:xxxxx@127.0.0.1:notaport/postgres",
 		},
 	}
 

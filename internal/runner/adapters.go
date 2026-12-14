@@ -20,10 +20,17 @@ const (
 	detectTypeShell = "shell"
 )
 
+// dockerClient - минимальная часть docker.Client, которая нужна адаптеру.
+// Интерфейс позволяет юнит-тестам подменить стенд без запуска Docker.
+type dockerClient interface {
+	Exec(ctx context.Context, containerName string, cmd []string) (stdout, stderr string, exitCode int, err error)
+	QueryValue(ctx context.Context, dsn string, query string, args ...any) (any, error)
+}
+
 // dockerAdapter реализует три интерфейса engine поверх internal/docker:
 // они делят одну зависимость (docker.Client) и одну карту узлов.
 type dockerAdapter struct {
-	client *docker.Client
+	client dockerClient
 	nodes  map[string]int
 	dbHost string
 	log    engine.Logger
@@ -36,6 +43,10 @@ var (
 )
 
 func newDockerAdapter(c *docker.Client, nodes map[string]int, dbHost string, log engine.Logger) *dockerAdapter {
+	return newDockerAdapterWithClient(c, nodes, dbHost, log)
+}
+
+func newDockerAdapterWithClient(c dockerClient, nodes map[string]int, dbHost string, log engine.Logger) *dockerAdapter {
 	return &dockerAdapter{client: c, nodes: nodes, dbHost: dbHost, log: log}
 }
 
