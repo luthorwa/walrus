@@ -21,8 +21,11 @@ FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+COPY embed.go docker-compose.yml ./
 COPY cmd ./cmd
 COPY internal ./internal
+COPY provisioning ./provisioning
+COPY scenarios ./scenarios
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \
         -o /out/walrus-web ./cmd/walrus-web \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" \

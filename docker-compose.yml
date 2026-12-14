@@ -38,7 +38,7 @@ volumes:
   pg3-data:
 
 x-walrus-image: &walrus-image
-  image: walrus/patroni-lab:16
+  image: ${WALRUS_LAB_IMAGE:-ghcr.io/luthorwa/walrus-lab:16}
   restart: unless-stopped
   init: true
   networks:
@@ -270,7 +270,7 @@ services:
   #хосте: порт остаётся только на loopback.
   #---------------------------------------------------------------------------
   walrus-web:
-    image: walrus/web:latest
+    image: ${WALRUS_WEB_IMAGE:-ghcr.io/luthorwa/walrus-web:latest}
     build:
       context: .
       dockerfile: cmd/walrus-web/Dockerfile

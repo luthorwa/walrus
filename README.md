@@ -21,7 +21,9 @@ CLI-тренажёр для PostgreSQL DBA. Поднимает реальный 
 - [2. Установка и запуск](#2-установка-и-запуск)
 - [3. CLI-команды](#3-cli-команды)
 - [3.6. walrus connect](#36-walrus-connect)
-- [3.8. Веб-интерфейс (walrus-web)](#38-веб-интерфейс-walrus-web)
+- [3.8. `walrus start`, `stop`, `restart`, `status`](#38-walrus-start-stop-restart-status)
+- [3.9. `walrus update`](#39-walrus-update)
+- [3.10. Веб-интерфейс (walrus-web)](#310-веб-интерфейс-walrus-web)
 - [4. Персистентное состояние (не в контейнере!)](#4-персистентное-состояние-не-в-контейнере)
 - [5. Формат сценария](#5-формат-сценария)
 - [6. Устройство движка (engine)](#6-устройство-движка-engine)
@@ -44,13 +46,18 @@ CLI-тренажёр для PostgreSQL DBA. Поднимает реальный 
 
 ### 0.1. Что вам понадобится
 
-- Установленный Docker (с `docker compose`, версия не ниже той, что
-  поддерживает `docker compose` без дефиса — современный Docker Desktop
-  или Docker Engine на Linux подходят).
-- Установленный Go 1.27.4+ (нужен только чтобы собрать сам CLI, один раз;
-  версия зафиксирована в `go.mod`).
+- Установленный Docker с плагином `docker compose` — современный Docker
+  Desktop на macOS или Docker Engine на Ubuntu/Debian.
+- Бинарник `walrus` для вашей ОС/архитектуры: готовый из GitHub Releases
+  либо собранный из репозитория (`make install`). Go нужен только для
+  сборки из исходников; конечному пользователю он не требуется.
 - Базовое знание `psql` — вы будете подключаться к Postgres руками, это и
   есть часть обучения.
+
+Поддерживаемые платформы: macOS `arm64`/`amd64`, Linux `arm64`/`amd64`
+(Ubuntu, Debian). Docker-образы собираются multi-arch (`linux/amd64`,
+`linux/arm64`). Нативный Windows, WSL2 и rootless Docker/Podman пока не
+входят в поддерживаемую матрицу.
 
 Вам **не обязательно** разбираться в Patroni/etcd/Ansible заранее — стенд
 уже собран за вас, ваша задача — диагностировать проблемы в уже работающем
@@ -58,25 +65,26 @@ CLI-тренажёр для PostgreSQL DBA. Поднимает реальный 
 
 ### 0.2. Поднимаем стенд (один раз)
 
-Из корня репозитория:
-
 ```bash
-docker compose build
+walrus start
 ```
 
-Сборка займёт несколько минут при первом разе — внутри образа ставится
-PostgreSQL, Patroni, etcd. Дальше:
+`walrus start` сам проверит Docker и `docker compose`, при необходимости
+скачает готовые образы или соберёт их локально из встроенных ассетов,
+поднимет контейнеры и дождётся здорового кластера и веб-интерфейса.
+Повторный запуск идемпотентен: если стенд уже здоров, команда ничего не
+пересоздаёт. Для явной пересборки/загрузки образов есть `walrus start --build`
+и `walrus start --pull`.
+
+Проверить состояние в любой момент:
 
 ```bash
-docker compose up -d
+walrus status
 ```
 
-Подождите примерно минуту (кластеру нужно время на bootstrap), затем
-проверьте, что всё поднялось:
-
-```bash
-docker exec -it walrus-pg1 patronictl list
-```
+`status` также работает при выключенном Docker — покажет, что демон
+недоступен, и вернёт код выхода `2`. Коды: `0` — здоров, `1` — остановлен или
+деградирован, `2` — Docker недоступен.
 
 Вы должны увидеть таблицу примерно такого вида:
 
@@ -96,6 +104,17 @@ docker exec -it walrus-pg1 patronictl list
 нужно диагностировать саму установку.
 
 ### 0.3. Ставим CLI (один раз)
+
+Готовый бинарник можно скачать из GitHub Releases нужной платформы
+(`walrus-darwin-arm64`, `walrus-linux-amd64` и т.д.) и положить в `PATH`.
+Обновление скачанного бинарника:
+
+```bash
+walrus update --check   # проверить наличие новой версии
+walrus update           # скачать, проверить checksum и заменить бинарник
+```
+
+Для сборки из исходников:
 
 ```bash
 make install
@@ -132,9 +151,9 @@ make update        # git pull --ff-only + установка в ~/.local/bin
 make update LOCALBINDIR=/usr/local/bin
 ```
 
-`make update` пересобирает бинарник, копирует свежие сценарии и проверяет,
-что `walrus list` запускается. Именно этой командой стоит обновляться
-после изменений в репозитории — не нужно каждый раз вспоминать `BINDIR`.
+`make update` — команда для разработчиков из репозитория: `git pull`,
+пересборка бинарника и копирование сценариев. Пользователи скачанного
+бинарника обновляются командой `walrus update` (см. раздел 3.9).
 
 Если нужен только локальный бинарник в репозитории — `make build` создаст
 `./walrus`.
@@ -429,21 +448,18 @@ DCS-слой абстрагирован от конкретной реализа
 
 ## 2. Установка и запуск
 
-Из корня репозитория:
-
 ```bash
-docker compose build        # ~4-6 минут, провижининг внутри образа
-docker compose up -d
-# подождать: dcs-узлы healthy ~20с, patroni-узлы — до 2 минут
-docker exec -it walrus-pg1 patronictl list
-# ожидается: 1 Leader + 2 Replica, все running/streaming
+walrus start        # поднять/скачать/собрать стенд и дождаться готовности
+walrus status
+walrus run 68
 ```
 
-Установка CLI:
+Из репозитория для разработки:
 
 ```bash
 make install        # в GOBIN/GOPATH/bin
 # или: make install BINDIR=/usr/local/bin
+make release-assets # dist/walrus-<os>-<arch> + checksums.txt для релиза
 ```
 
 ---
@@ -570,8 +586,11 @@ Ctrl+C указывается `Время попытки: ...` в том же ф
 ### 3.4. `walrus reset`
 
 Полный сброс стенда: `docker compose down -v`, затем `docker compose up -d`
-(пересоздание всех контейнеров и volume'ов с нуля). Если была активная
-сессия в хранилище — закрывается со статусом `reset`.
+с ожиданием готовности кластера (пересоздание всех контейнеров и volume'ов
+с нуля). Удаляются данные стенда (PostgreSQL/etcd/конфиги внутри
+контейнеров), но **не** статистика пользователя: `~/.walrus/state.db` и
+рекорды сохраняются. Если была активная сессия в хранилище — она
+закрывается со статусом `reset`.
 
 ### 3.5. `walrus lint [id|title]`
 
@@ -675,12 +694,42 @@ TTY запрашивается только при интерактивном st
 |---|---|---|
 | `--scenarios-dir` | директория со сценариями | автопоиск: `./scenarios`, рядом с бинарником, `<prefix>/share/walrus/scenarios` |
 | `--state-db` | путь к SQLite-файлу состояния | `~/.walrus/state.db` |
+| `--project-dir` | каталог стенда с `docker-compose.yml` | репозиторий/рядом с бинарником/встроенные ассеты |
 | `--node` | переопределение `имя=порт` для конкретного узла (можно указывать несколько раз) | порты 5432/5433/5434 из раздела 1.1 |
 
 Флага подробного вывода нет: отладочные сообщения движка (`debug: ...`)
 всегда пишутся в stderr.
 
-### 3.8. Веб-интерфейс (walrus-web)
+### 3.8. `walrus start`, `stop`, `restart`, `status`
+
+- `walrus start [--build] [--pull]` — проверить Docker/compose, поднять стенд
+  и дождаться готовности; `--build` пересобирает образы, `--pull` тянет их из
+  registry. Если образов локально нет, `start` сначала пробует `pull`, а при
+  недоступности registry собирает локально из встроенных в бинарник ассетов.
+  Идемпотентен: здоровый стенд повторно не пересоздаётся.
+- `walrus stop` — `docker compose stop`, volume'ы и история сохраняются;
+  активная сессия остаётся `in_progress` и продолжится после `start`.
+- `walrus restart` — `stop` + `start` с ожиданием готовности.
+- `walrus status [--json]` — Docker, контейнеры compose, Patroni, etcd, веб и
+  активная сессия; работает и при выключенном Docker.
+- `walrus version` — версия, commit и дата сборки.
+
+Если Docker выключен, локальные команды (`list`, `lint`, `status`) работают, а
+`run`, `connect`, `start`, `stop`, `restart` и `reset` дают понятную ошибку с
+подсказкой запустить Docker Desktop или `sudo systemctl start docker`.
+`walrus run` проверяет Docker до создания сессии, поэтому не оставляет
+`in_progress` в базе.
+
+### 3.9. `walrus update`
+
+Обновляет скачанный бинарник из GitHub Releases: запрашивает последний релиз,
+выбирает asset под текущую ОС/архитектуру, скачивает `checksums.txt` и файл,
+проверяет SHA-256 и атомарно заменяет бинарник. `--check` только показывает
+наличие версии, `--force` переустанавливает текущую. Данные пользователя и
+стенд не затрагиваются. Для тестов URL API можно переопределить переменной
+`WALRUS_UPDATE_URL`.
+
+### 3.10. Веб-интерфейс (walrus-web)
 
 Поверх того же движка и того же интерактивного цикла работает браузерный
 интерфейс: слева каталог сценариев по id, в центре название выбранного
@@ -1326,7 +1375,8 @@ walrus/
 | Оркестрация кластера | Patroni + etcd (DCS-слой абстрагирован, pluggable) |
 | Балансировка | HAProxy (только для внешнего доступа, не используется в сценариях) |
 | Провижининг стенда | Ansible (прогоняется на этапе `docker build`, не в рантайме) |
-| CI | GitHub Actions (`.github/workflows/ci.yml`) |
+| CI/CD | GitHub Actions (`.github/workflows/ci.yml`, `release.yml`) |
+| Платформы | macOS `amd64`/`arm64`, Linux `amd64`/`arm64`; Docker-образы multi-arch |
 
 ---
 
@@ -1364,8 +1414,8 @@ Workflow — [`.github/workflows/ci.yml`](.github/workflows/ci.yml), бейдж
 
 ### 14.1. `lint-and-unit`
 
-Запускается на каждый push в `main` и на каждый pull request в `main`.
-Docker не нужен, job быстрый:
+Запускается на каждый push в `main` и на каждый pull request в `main` в
+матрице `ubuntu-latest` + `macos-latest`. Docker не нужен, job быстрый:
 
 - `gofmt -l .` — падает, если вывод непустой;
 - `go vet ./...`;
@@ -1374,14 +1424,27 @@ Docker не нужен, job быстрый:
   cgo не сломалась незаметно;
 - `go test ./... -count=1 -race` — без тега `integration`.
 
-Версия Go берётся из `go.mod` через `actions/setup-go` с
-`go-version-file: go.mod`, кэш модулей — встроенный кэш `setup-go@v5`.
+Отдельный job `cross-build` собирает CLI под `darwin/amd64`, `darwin/arm64`,
+`linux/amd64`, `linux/arm64`. Версия Go берётся из `go.mod` через
+`actions/setup-go` с `go-version-file: go.mod`, кэш модулей — встроенный кэш
+`setup-go@v5`.
 
-### 14.2. `stand-smoke`
+### 14.2. Release (`release.yml`)
+
+По тегу `v*` workflow собирает четыре бинарника с версией/коммитом/датой,
+формирует `checksums.txt` и публикует GitHub Release. Отдельный job собирает
+multi-arch (`linux/amd64,linux/arm64`) образы и пушит их в GHCR как
+`ghcr.io/<owner>/walrus-lab:16` и `ghcr.io/<owner>/walrus-web:latest` (плюс тег
+релиза). Для публичного репозитория это бесплатно. Если пакеты GHCR созданы
+приватными, для `walrus start` их нужно сделать публичными в настройках
+пакета; иначе `start` откатится на локальную сборку из встроенных ассетов.
+
+### 14.3. `stand-smoke`
 
 Запускается на push в `main`, вручную (`workflow_dispatch`) и на pull
-request, если PR меняет `scenarios/**`, `internal/engine/**` или
-`internal/runner/**`. Список изменённых файлов вычисляет job `changes`
+request, если PR меняет `scenarios/**`, `internal/engine/**`,
+`internal/runner/**`, `provisioning/**`, `cmd/walrus-web/Dockerfile` или
+`docker-compose.yml`. Список изменённых файлов вычисляет job `changes`
 (трёхточечный `git diff` с базовой веткой PR); для остальных PR
 Docker-прогон пропускается. Причина — стоимость стенда:
 

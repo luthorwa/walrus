@@ -132,6 +132,14 @@ func Run(ctx context.Context, opts Options, ref string, filters ...string) error
 			}
 			defer client.Close()
 		}
+		pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
+		pingErr := client.Ping(pingCtx)
+		cancelPing()
+		if pingErr != nil {
+			return fmt.Errorf(
+				"Docker недоступен: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`), затем выполните `walrus start`: %w",
+				pingErr)
+		}
 		adapter = newDockerAdapter(client, opts.Nodes, opts.DBHost, debugLogger{w: debugOut})
 	}
 	progress := newRunProgress(len(sc.Inject), ui.Redraw)

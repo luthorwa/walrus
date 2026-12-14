@@ -211,6 +211,17 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), healthTimeout)
 	defer cancel()
 
+	if s.docker != nil {
+		if err := s.docker.Ping(ctx); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, runner.Health{
+				Healthy: false,
+				Nodes:   []runner.HealthNode{},
+				Error:   "Docker недоступен: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`), затем выполните `walrus start`: " + err.Error(),
+			})
+			return
+		}
+	}
+
 	health, err := runner.ClusterHealth(ctx, s.docker)
 	if err != nil {
 		health.Healthy = false

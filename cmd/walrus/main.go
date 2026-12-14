@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -13,9 +14,16 @@ func main() {
 }
 
 func run() int {
-	if err := cli.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "walrus: %v\n", err)
-		return 1
+	err := cli.Execute()
+	if err == nil {
+		return 0
 	}
-	return 0
+	if !cli.IsSilent(err) {
+		fmt.Fprintf(os.Stderr, "walrus: %v\n", err)
+	}
+	var exitErr interface{ ExitCode() int }
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return 1
 }

@@ -112,6 +112,34 @@ func TestTermSessionBroadcastAndDetachBranches(t *testing.T) {
 	}
 }
 
+func TestHealthAPIDockerUnavailable(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
+	client, err := docker.NewClient()
+	if err != nil {
+		t.Fatalf("docker.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	st, err := store.Open(t.TempDir() + "/state.db")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	srv := newServer(config{ScenariosDir: t.TempDir(), StaticDir: t.TempDir()}, st, client)
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	var health runner.Health
+	status := getJSON(t, ts.URL+"/api/cluster/health", &health)
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, ожидался 503", status)
+	}
+	if health.Healthy || health.Nodes == nil || !strings.Contains(health.Error, "Docker недоступен") {
+		t.Fatalf("health = %+v", health)
+	}
+}
+
 const webHealthEtcdJSON = `[
   {"Endpoint":"http://dcs1:2379","Status":{"header":{"member_id":1},"leader":2}},
   {"Endpoint":"http://dcs2:2379","Status":{"header":{"member_id":2},"leader":2}},

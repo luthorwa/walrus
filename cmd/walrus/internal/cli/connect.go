@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -105,7 +107,7 @@ web — /app:
 				return err
 			}
 			if isEtcdTarget(args[0]) {
-				if dockerPath, lookErr := exec.LookPath("docker"); lookErr == nil {
+				if dockerPath, lookErr := findDockerCLI(); lookErr == nil {
 					leader, ok := etcdLeaderContainer(cmd.Context(), dockerPath)
 					if ok {
 						container = leader
@@ -117,7 +119,7 @@ web — /app:
 					}
 				}
 			} else if isPatroniTarget(args[0]) {
-				if dockerPath, lookErr := exec.LookPath("docker"); lookErr == nil {
+				if dockerPath, lookErr := findDockerCLI(); lookErr == nil {
 					target, ok := patroniConnectContainer(cmd.Context(), dockerPath)
 					if target != "" {
 						container = target
@@ -445,11 +447,40 @@ func connectArgs(container string, tty bool, workdir string, env, command []stri
 	return append(execArgs, command...)
 }
 
+var macDockerDesktopPath = "/Applications/Docker.app/Contents/Resources/bin/docker"
+
+func findDockerCLI() (string, error) {
+	if p, err := exec.LookPath("docker"); err == nil {
+		return p, nil
+	}
+	if runtime.GOOS == "darwin" && macDockerDesktopPath != "" {
+		if st, err := os.Stat(macDockerDesktopPath); err == nil && !st.IsDir() {
+			dir := filepath.Dir(macDockerDesktopPath)
+			cur := os.Getenv("PATH")
+			found := false
+			for _, p := range filepath.SplitList(cur) {
+				if p == dir {
+					found = true
+					break
+				}
+			}
+			if !found {
+				_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+cur)
+			}
+			return macDockerDesktopPath, nil
+		}
+	}
+	return "", fmt.Errorf("docker не найден в PATH: установите Docker CLI; " +
+		"на macOS добавьте /Applications/Docker.app/Contents/Resources/bin в PATH")
+}
+
 func runConnect(ctx context.Context, container string, env, command []string, in io.Reader, out, errOut io.Writer) error {
-	dockerPath, err := exec.LookPath("docker")
+	dockerPath, err := findDockerCLI()
 	if err != nil {
-		return fmt.Errorf("docker не найден в PATH: установите Docker CLI; " +
-			"на macOS добавьте /Applications/Docker.app/Contents/Resources/bin в PATH")
+		return err
+	}
+	if err := checkDockerDaemon(ctx, dockerPath); err != nil {
+		return err
 	}
 	if err := checkStandContainer(ctx, dockerPath, container); err != nil {
 		return err
@@ -473,16 +504,33 @@ func runConnect(ctx context.Context, container string, env, command []string, in
 	return nil
 }
 
+// checkDockerDaemon отличает выключенный Docker от отсутствующего контейнера,
+// чтобы не советовать пользователю `docker compose up`, когда демон не запущен.
+func checkDockerDaemon(ctx context.Context, dockerPath string) error {
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, dockerPath, "info", "--format", "{{.ServerVersion}}")
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		lower := strings.ToLower(string(raw))
+		if strings.Contains(lower, "permission denied") {
+			return fmt.Errorf("нет доступа к Docker-сокету: на Linux добавьте пользователя в группу docker или запустите docker через sudo")
+		}
+		return fmt.Errorf("Docker недоступен: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`), затем выполните `walrus start`: %w", err)
+	}
+	return nil
+}
+
 // checkStandContainer даёт понятную ошибку вместо "No such container", если
 // стенд не поднят. Сам docker exec всё равно останется источником истины.
 func checkStandContainer(ctx context.Context, dockerPath, container string) error {
 	cmd := exec.CommandContext(ctx, dockerPath, "inspect", "--format", "{{.State.Running}}", container)
 	raw, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("контейнер %s недоступен: проверьте `docker compose ps`, поднимите стенд `docker compose up -d` или пересоздайте `walrus reset`", container)
+		return fmt.Errorf("контейнер %s недоступен: выполните `walrus start` или пересоздайте стенд `walrus reset`", container)
 	}
 	if strings.TrimSpace(string(raw)) != "true" {
-		return fmt.Errorf("контейнер %s остановлен: поднимите стенд `docker compose up -d` или пересоздайте `walrus reset`", container)
+		return fmt.Errorf("контейнер %s остановлен: выполните `walrus start` или пересоздайте стенд `walrus reset`", container)
 	}
 	return nil
 }

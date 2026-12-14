@@ -13,6 +13,24 @@ import (
 	"github.com/luthorwa/walrus/internal/store"
 )
 
+func TestRun_DockerUnavailablePreflight(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
+	dir, st := testEnv(t)
+	var out bytes.Buffer
+	err := Run(context.Background(), Options{
+		ScenariosDir: dir,
+		Store:        st,
+		In:           strings.NewReader(""),
+		Out:          &out,
+	}, "1")
+	if err == nil || !strings.Contains(err.Error(), "Docker недоступен") {
+		t.Fatalf("Run при выключенном Docker = %v", err)
+	}
+	wantNoActiveSession(t, st)
+}
+
 func TestRun_DefaultIOAndOptionErrors(t *testing.T) {
 	t.Run("пустые In/Out/ErrOut/Nodes используют значения по умолчанию", func(t *testing.T) {
 		dir, st := testEnv(t)

@@ -12,9 +12,13 @@ permissions:
 
 jobs:
   lint-and-unit:
-    name: Lint and unit tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: Lint and unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +49,27 @@ jobs:
 
       - name: go test (race)
         run: go test ./... -count=1 -race
+
+  cross-build:
+    name: Cross-build CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build supported targets
+        run: |
+          set -e
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-X github.com/luthorwa/walrus/internal/version.Version=v0.0.0-ci" \
+              -o "/tmp/walrus-$os-$arch" ./cmd/walrus
+          done
 
   # Стенд дорогой: сборка образа 4-6 минут, bootstrap кластера до 2 минут,
   # integration + e2e по всем сценариям ещё несколько минут. Поэтому на
@@ -77,7 +102,7 @@ jobs:
             changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
             echo "Изменённые файлы:"
             printf '%s\n' "$changed"
-            if printf '%s\n' "$changed" | grep -Eq '^(scenarios/|internal/engine/|internal/runner/)'; then
+            if printf '%s\n' "$changed" | grep -Eq '^(scenarios/|internal/engine/|internal/runner/|provisioning/|cmd/walrus-web/Dockerfile|docker-compose\.yml)'; then
               stand=true
             fi
           else

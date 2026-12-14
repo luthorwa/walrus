@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luthorwa/walrus/internal/runner"
+	"github.com/luthorwa/walrus/internal/stand"
 	"github.com/luthorwa/walrus/internal/store"
 )
 
@@ -19,7 +23,11 @@ const fakeDockerScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 mode="${FAKE_DOCKER_MODE:-ok}"
 case "$1" in
+info)
+  if [ "$mode" = "daemon-fail" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+  echo "${FAKE_DOCKER_VERSION:-27.0.0}"; exit 0;;
 compose)
+  if [ "$2" = "version" ]; then echo "Docker Compose version v2.29.0"; exit 0; fi
   if [ "$mode" = "compose-fail" ]; then echo "compose boom" >&2; exit 1; fi
   exit 0;;
 inspect)
@@ -67,6 +75,42 @@ func readFileString(t *testing.T, path string) string {
 		t.Fatalf("чтение %s: %v", path, err)
 	}
 	return string(data)
+}
+
+func resetTestManager(t *testing.T, dbPath string, out io.Writer) *stand.Manager {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("name: walrus\n"), 0o600); err != nil {
+		t.Fatalf("запись compose: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/run/status" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"active":false}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	return &stand.Manager{
+		ProjectDir:   dir,
+		StateDB:      dbPath,
+		Out:          out,
+		WebURL:       srv.URL,
+		WaitTimeout:  time.Second,
+		PollInterval: 10 * time.Millisecond,
+		HealthFunc: func(context.Context) (runner.Health, error) {
+			return runner.Health{
+				Healthy: true,
+				Nodes: []runner.HealthNode{
+					{Name: "pg1", Role: "Leader", State: "running"},
+					{Name: "pg2", Role: "Replica", State: "streaming"},
+					{Name: "pg3", Role: "Replica", State: "streaming"},
+				},
+				Etcd: runner.EtcdHealth{Healthy: 3, Total: 3},
+			}, nil
+		},
+	}
 }
 
 const cliScenario = `id: 7
@@ -252,7 +296,9 @@ func TestResetCommand_WithFakeDocker(t *testing.T) {
 		_ = st.Close()
 
 		var out bytes.Buffer
-		cmd := newResetCommand(&rootOptions{stateDB: dbPath, in: strings.NewReader(""), out: &out, errOut: &out})
+		opts := &rootOptions{stateDB: dbPath, in: strings.NewReader(""), out: &out, errOut: &out}
+		opts.stand = resetTestManager(t, dbPath, &out)
+		cmd := newResetCommand(opts)
 		cmd.SetOut(&out)
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("reset: %v", err)
@@ -261,7 +307,7 @@ func TestResetCommand_WithFakeDocker(t *testing.T) {
 			t.Fatalf("вывод reset:\n%s", out.String())
 		}
 		log := readFileString(t, logPath)
-		if !strings.Contains(log, "compose down -v") || !strings.Contains(log, "compose up -d") {
+		if !strings.Contains(log, " down -v") || !strings.Contains(log, " up -d --wait") {
 			t.Fatalf("reset не вызвал docker compose down/up:\n%s", log)
 		}
 
@@ -280,7 +326,9 @@ func TestResetCommand_WithFakeDocker(t *testing.T) {
 		withFakeDocker(t, "ok")
 		dbPath := filepath.Join(t.TempDir(), "state.db")
 		var out bytes.Buffer
-		cmd := newResetCommand(&rootOptions{stateDB: dbPath, in: strings.NewReader(""), out: &out, errOut: &out})
+		opts := &rootOptions{stateDB: dbPath, in: strings.NewReader(""), out: &out, errOut: &out}
+		opts.stand = resetTestManager(t, dbPath, &out)
+		cmd := newResetCommand(opts)
 		cmd.SetOut(&out)
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("reset: %v", err)
@@ -293,7 +341,9 @@ func TestResetCommand_WithFakeDocker(t *testing.T) {
 	t.Run("ошибка docker compose", func(t *testing.T) {
 		withFakeDocker(t, "compose-fail")
 		var out bytes.Buffer
-		cmd := newResetCommand(&rootOptions{stateDB: filepath.Join(t.TempDir(), "state.db"), in: strings.NewReader(""), out: &out, errOut: &out})
+		opts := &rootOptions{stateDB: filepath.Join(t.TempDir(), "state.db"), in: strings.NewReader(""), out: &out, errOut: &out}
+		opts.stand = resetTestManager(t, opts.stateDB, &out)
+		cmd := newResetCommand(opts)
 		cmd.SetOut(&out)
 		err := cmd.Execute()
 		if err == nil || !strings.Contains(err.Error(), "docker compose down -v") {
@@ -304,7 +354,9 @@ func TestResetCommand_WithFakeDocker(t *testing.T) {
 	t.Run("ошибка открытия state-db после compose", func(t *testing.T) {
 		withFakeDocker(t, "ok")
 		var out bytes.Buffer
-		cmd := newResetCommand(&rootOptions{stateDB: t.TempDir(), in: strings.NewReader(""), out: &out, errOut: &out})
+		opts := &rootOptions{stateDB: t.TempDir(), in: strings.NewReader(""), out: &out, errOut: &out}
+		opts.stand = resetTestManager(t, opts.stateDB, &out)
+		cmd := newResetCommand(opts)
 		cmd.SetOut(&out)
 		if err := cmd.Execute(); err == nil {
 			t.Fatal("reset с каталогом вместо state-db должен падать")
@@ -419,6 +471,9 @@ func TestConnectCommand_RunWithFakeDocker(t *testing.T) {
 
 	t.Run("docker не найден в PATH", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
+		oldPath := macDockerDesktopPath
+		macDockerDesktopPath = filepath.Join(t.TempDir(), "no-docker")
+		t.Cleanup(func() { macDockerDesktopPath = oldPath })
 		err := runConnect(context.Background(), "walrus-pg1", nil, []string{"bash"},
 			strings.NewReader(""), io.Discard, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "docker не найден") {

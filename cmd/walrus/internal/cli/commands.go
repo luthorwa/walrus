@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -15,7 +14,10 @@ import (
 
 	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/scenario"
+	"github.com/luthorwa/walrus/internal/stand"
 	"github.com/luthorwa/walrus/internal/store"
+	"github.com/luthorwa/walrus/internal/update"
+	"github.com/luthorwa/walrus/internal/version"
 )
 
 const (
@@ -26,11 +28,25 @@ const (
 type rootOptions struct {
 	scenariosDir string
 	stateDB      string
+	projectDir   string
 	nodeSpecs    []string
 	nodes        map[string]int
 	in           io.Reader
 	out          io.Writer
 	errOut       io.Writer
+	stand        *stand.Manager // тестовая подмена lifecycle-менеджера
+	updateClient *update.Client // тестовая подмена updater'а
+}
+
+func (o *rootOptions) manager(out io.Writer) *stand.Manager {
+	if o.stand != nil {
+		return o.stand
+	}
+	return &stand.Manager{
+		ProjectDir: o.projectDir,
+		StateDB:    o.stateDB,
+		Out:        out,
+	}
 }
 
 // Execute собирает root-команду и запускает её с обработкой SIGINT.
@@ -43,9 +59,11 @@ func runCLI(args []string, in io.Reader, out, errOut io.Writer) error {
 	opts := &rootOptions{in: in, out: out, errOut: errOut}
 
 	root := &cobra.Command{
-		Use:          "walrus",
-		Short:        "Тренажёр сценариев отказа для PostgreSQL DBA",
-		SilenceUsage: true,
+		Use:           "walrus",
+		Short:         "Тренажёр сценариев отказа для PostgreSQL DBA",
+		Version:       version.String(),
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			nodes, err := runner.ParseNodeOverrides(opts.nodeSpecs)
 			if err != nil {
@@ -63,14 +81,21 @@ func runCLI(args []string, in io.Reader, out, errOut io.Writer) error {
 	pf := root.PersistentFlags()
 	pf.StringVar(&opts.scenariosDir, "scenarios-dir", "", "каталог со сценариями (по умолчанию ищется ./scenarios, затем рядом с бинарником и в <prefix>/share/walrus/scenarios)")
 	pf.StringVar(&opts.stateDB, "state-db", "", "путь к SQLite с состоянием (по умолчанию ~/.walrus/state.db)")
+	pf.StringVar(&opts.projectDir, "project-dir", "", "каталог стенда с docker-compose.yml (по умолчанию репозиторий, рядом с бинарником или встроенные ассеты)")
 	pf.StringArrayVar(&opts.nodeSpecs, "node", nil, "переопределение узла name=port (можно несколько раз)")
 
 	root.AddCommand(
 		newListCommand(opts),
 		newRunCommand(opts),
 		newConnectCommand(opts),
+		newStartCommand(opts),
+		newStopCommand(opts),
+		newRestartCommand(opts),
+		newStatusCommand(opts),
 		newResetCommand(opts),
 		newLintCommand(opts),
+		newVersionCommand(opts),
+		newUpdateCommand(opts),
 	)
 
 	root.SetArgs(args)
@@ -235,11 +260,7 @@ func newResetCommand(opts *rootOptions) *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-
-			if err := runCompose(cmd.Context(), out, "down", "-v"); err != nil {
-				return err
-			}
-			if err := runCompose(cmd.Context(), out, "up", "-d"); err != nil {
+			if err := opts.manager(out).Reset(cmd.Context()); err != nil {
 				return err
 			}
 
@@ -264,16 +285,4 @@ func newResetCommand(opts *rootOptions) *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// runCompose - административная операция через os/exec, не через Docker SDK.
-func runCompose(ctx context.Context, out io.Writer, args ...string) error {
-	full := append([]string{"compose"}, args...)
-	cmd := exec.CommandContext(ctx, "docker", full...)
-	cmd.Stdout = out
-	cmd.Stderr = out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("docker compose %s: %w", strings.Join(args, " "), err)
-	}
-	return nil
 }
