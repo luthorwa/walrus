@@ -22,10 +22,9 @@
           <a class="topnav-link" href="/">Консоль</a>
           <a class="topnav-link active" href="/catalog" aria-current="page">Сценарии</a>
         </nav>
-        <span class="topbar-divider" aria-hidden="true"></span>
-        <span class="cluster-meta">pg-16.4 · local-cluster</span>
       </div>
       <div class="topbar-right">
+        <span class="cluster-meta">pg-16.4 · local-cluster</span>
         <span class="conn-status" id="conn-status" aria-live="polite">
           <span class="dot dot-danger" aria-hidden="true"></span>
           <span>offline</span>
@@ -113,25 +112,6 @@
       </div>
     </header>
 
-    <div class="meta-strip" id="scenario-meta" aria-label="Метаданные сценария">
-      <div class="meta-item">
-        <span class="meta-item-label">Лучшее время</span>
-        <span class="meta-item-val" id="meta-best">—</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-item-label">Подсказок</span>
-        <span class="meta-item-val" id="meta-hints">—</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-item-label">Категория</span>
-        <span class="meta-item-val" id="meta-category">—</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-item-label">Кластер</span>
-        <span class="meta-item-val" id="meta-health">проверяю…</span>
-      </div>
-    </div>
-
     <div class="scenario-grid" id="scenario-grid">
       <section class="panel" aria-labelledby="hints-heading">
         <div class="panel-header">
@@ -139,7 +119,7 @@
           <span class="panel-counter" id="hints-counter">0 / 0</span>
         </div>
         <div class="hint-list" id="hint-list"></div>
-        <p class="panel-note">
+        <p class="panel-note" id="hints-note">
           Подсказки в карточке не расходуют попытку. Команда
           <code>hint</code> в терминале — расходует.
         </p>
@@ -182,7 +162,7 @@
         <h2 class="panel-title" id="solution-heading">РАЗБОР</h2>
         <span class="panel-counter" id="solution-counter">скрыт</span>
       </div>
-      <p class="panel-note">
+      <p class="panel-note" id="solution-note">
         Подробное объяснение причины, исправления и профилактики. Здесь спойлеры —
         открывайте после самостоятельной попытки.
       </p>

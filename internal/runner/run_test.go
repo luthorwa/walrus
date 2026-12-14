@@ -159,12 +159,18 @@ func TestPrintSolution(t *testing.T) {
 		"Разбор:",
 		"Почему возникает. Демонстрационная причина.",
 		"Как исправить. Демонстрационное решение.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("в решении нет %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{
 		"Команды восстановления",
 		"sql -> primary",
 		"pg_drop_replication_slot('orphaned_slot_demo')",
 	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("в решении нет %q:\n%s", want, got)
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("в решении не должно быть %q:\n%s", unwanted, got)
 		}
 	}
 }

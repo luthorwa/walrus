@@ -147,6 +147,23 @@ func (m *runManager) Current() (scenarioRef, bool) {
 	return scenarioRef{ID: m.active.scenarioID, Title: m.active.scenarioTitle}, true
 }
 
+// HintsUsed возвращает число подсказок, показанных в активной сессии.
+// Источник — store: его обновляет и веб-команда hint, и CLI, поэтому счётчик
+// в интерфейсе не зависит от того, откуда пришла команда.
+func (m *runManager) HintsUsed() int {
+	m.mu.Lock()
+	ar := m.active
+	m.mu.Unlock()
+	if ar == nil || m.opts.Store == nil {
+		return 0
+	}
+	active, err := m.opts.Store.GetActiveSession()
+	if err != nil || active == nil || active.ScenarioID != ar.scenarioTitle {
+		return 0
+	}
+	return active.HintsUsed
+}
+
 // Wait дожидается завершения текущего прогона (используется при shutdown).
 func (m *runManager) Wait() {
 	m.wg.Wait()

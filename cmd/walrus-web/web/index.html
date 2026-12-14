@@ -22,10 +22,9 @@
           <a class="topnav-link active" href="/" aria-current="page">Консоль</a>
           <a class="topnav-link" href="/catalog">Сценарии</a>
         </nav>
-        <span class="topbar-divider" aria-hidden="true"></span>
-        <span class="cluster-meta">pg-16.4 · local-cluster</span>
       </div>
       <div class="topbar-right">
+        <span class="cluster-meta">pg-16.4 · local-cluster</span>
         <span class="conn-status" id="conn-status" aria-live="polite">
           <span class="dot dot-danger" aria-hidden="true"></span>
           <span>offline</span>
@@ -112,10 +111,11 @@
 
       <div class="rail-sort" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10"></path><path d="M4 12h7"></path><path d="M4 17h4"></path><path d="M17 5v14"></path><path d="M14 16l3 3 3-3"></path></svg>
-        <span>по имени</span>
+        <span>по id</span>
       </div>
 
       <nav class="scenario-list" id="scenario-list" aria-label="Сценарии"></nav>
+      <div class="rail-resizer" id="rail-resizer" title="Потяните за край, чтобы изменить ширину"></div>
     </aside>
 
     <!-- CENTER: SCENARIO + TERMINAL -->
@@ -133,11 +133,14 @@
               <span class="dot dot-healthy" aria-hidden="true"></span>
               <span id="detail-session-text">нет активной сессии</span>
             </span>
+            <button type="button" class="chip-cancel" id="session-cancel" hidden
+                    title="Остановить сценарий и восстановить стенд">Отменить прогон</button>
           </div>
           <h2 class="scenario-title">
             <a class="scenario-title-link" id="detail-title">Выберите сценарий</a>
           </h2>
           <p class="scenario-desc" id="detail-desc">Слева — список сценариев. Выберите инцидент, чтобы увидеть описание, подсказки и запустить его в терминале.</p>
+          <div class="scenario-record" id="scenario-record" hidden></div>
         </div>
         <div class="scenario-actions">
           <button type="button" class="btn btn-primary" id="run-scenario-btn" disabled>
@@ -154,24 +157,16 @@
         </div>
       </header>
 
-      <div class="meta-strip" aria-label="Метаданные сценария">
-        <div class="meta-item">
-          <span class="meta-item-label">Лучшее время</span>
-          <span class="meta-item-val" id="meta-best">—</span>
+      <section class="panel hints-section" aria-labelledby="hints-heading">
+        <div class="panel-header">
+          <h2 class="panel-title" id="hints-heading">ПОДСКАЗКИ</h2>
+          <span class="panel-counter" id="hints-counter">0 / 0</span>
         </div>
-        <div class="meta-item">
-          <span class="meta-item-label">Подсказок</span>
-          <span class="meta-item-val" id="meta-hints">0 / 0</span>
+        <div class="hint-list" id="hint-list">
+          <p class="panel-empty">Выберите сценарий, чтобы увидеть подсказки.</p>
         </div>
-        <div class="meta-item">
-          <span class="meta-item-label">Категория</span>
-          <span class="meta-item-val" id="meta-category">—</span>
-        </div>
-        <div class="meta-item">
-          <span class="meta-item-label">Кластер</span>
-          <span class="meta-item-val" id="meta-health">проверяю…</span>
-        </div>
-      </div>
+        <p class="panel-note" id="hints-note">Подсказка расходует попытку активной сессии и появляется в терминале.</p>
+      </section>
 
       <section class="terminal-panel" id="terminal-panel" aria-label="Терминал Walrus">
         <div class="terminal-header">
@@ -219,10 +214,9 @@
           <div class="term-hotkeys" aria-hidden="true">Enter — отправить · повторный клик по вкладке — переименовать · Ctrl+L — очистить</div>
         </div>
       </section>
+    </main>
 
-      <div class="term-resizer" id="term-resizer" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Изменить высоту терминала" title="Потяните, чтобы изменить высоту"></div>
-
-      <section class="console-docs" aria-label="Как устроен стенд и что диагностировать">
+    <section class="console-docs" aria-label="Как устроен стенд и что диагностировать">
           <div class="docs-block docs-wide">
             <h3 class="docs-title">С чего начать</h3>
             <ol class="docs-steps">
@@ -431,58 +425,8 @@ PgBouncer :6432  ──►  HAProxy :5000 (primary) / :5001 (replicas)
             а <code>pgbouncer</code> — admin-консоль пула с уже выполненным <code>SHOW POOLS;</code>.
             <code>haproxy</code> — сводка бэкендов primary/replicas.
           </p>
-      </section>
-    </main>
+    </section>
 
-    <!-- RIGHT: INFO RAIL -->
-    <aside class="info-rail" aria-label="Подсказки и рекорд">
-      <section class="panel" aria-labelledby="hints-heading">
-        <div class="panel-header">
-          <h2 class="panel-title" id="hints-heading">ПОДСКАЗКИ</h2>
-          <span class="panel-counter" id="hints-counter">0 / 0</span>
-        </div>
-        <div class="hint-list" id="hint-list">
-          <p class="panel-empty">Выберите сценарий, чтобы увидеть подсказки.</p>
-        </div>
-        <p class="panel-note">Подсказки в карточке не расходуют попытку. Команда hint в терминале — расходует.</p>
-      </section>
-
-      <section class="panel" aria-labelledby="pb-heading">
-        <div class="panel-header">
-          <h2 class="panel-title" id="pb-heading">ЛИЧНЫЙ РЕКОРД</h2>
-        </div>
-        <div class="pb-rows">
-          <div class="pb-row">
-            <span class="pb-label">Лучшее время</span>
-            <span class="pb-val" id="pb-best">—</span>
-          </div>
-          <div class="pb-row">
-            <span class="pb-label">Подсказок</span>
-            <span class="pb-val" id="pb-hints">—</span>
-          </div>
-        </div>
-        <div class="cli-box">
-          <code class="cli-cmd" id="pb-cli-cmd">walrus run —</code>
-          <button type="button" class="btn-icon" id="pb-copy-btn" aria-label="Скопировать команду" title="Скопировать команду" disabled>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="9" y="9" width="11" height="11" rx="2"></rect>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-            </svg>
-          </button>
-        </div>
-      </section>
-
-      <section class="panel" aria-labelledby="session-heading">
-        <div class="panel-header">
-          <h2 class="panel-title" id="session-heading">СЕССИЯ</h2>
-          <span class="panel-counter" id="session-state">idle</span>
-        </div>
-        <p class="session-text" id="session-text">Нет активной сессии.</p>
-        <button type="button" class="btn btn-ghost session-open" id="session-open" hidden>Открыть вкладку сценария</button>
-        <button type="button" class="btn btn-ghost session-cancel" id="session-cancel" hidden>Отменить и восстановить стенд</button>
-        <p class="panel-note">Все окна и CLI делят одну активную сессию. Ввод в сценарии виден во всех окнах.</p>
-      </section>
-    </aside>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

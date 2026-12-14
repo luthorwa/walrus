@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/scenario"
+	"github.com/luthorwa/walrus/internal/store"
 )
 
 func TestActiveRunSendAndClose(t *testing.T) {
@@ -100,6 +102,37 @@ func TestRunManagerCurrentRef(t *testing.T) {
 	}
 }
 
+func TestRunManagerHintsUsed(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	m := newRunManager(context.Background(), runner.Options{Store: st}, newHub())
+	if got := m.HintsUsed(); got != 0 {
+		t.Fatalf("HintsUsed без прогона = %d, ожидался 0", got)
+	}
+
+	sessionID, err := st.StartSession("replication-lag")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if err := st.UpdateHintsUsed(sessionID, 2); err != nil {
+		t.Fatalf("UpdateHintsUsed: %v", err)
+	}
+
+	m.active = &activeRun{scenarioID: 68, scenarioTitle: "other-scenario"}
+	if got := m.HintsUsed(); got != 0 {
+		t.Fatalf("HintsUsed для чужого сценария = %d, ожидался 0", got)
+	}
+
+	m.active = &activeRun{scenarioID: 68, scenarioTitle: "replication-lag"}
+	if got := m.HintsUsed(); got != 2 {
+		t.Fatalf("HintsUsed = %d, ожидалось 2", got)
+	}
+}
+
 // webTestAdapter подменяет Docker в runManager.Start: симптом сразу
 // обнаружен, шаги ничего не делают.
 type webTestAdapter struct{}
@@ -139,6 +172,40 @@ func TestRunManagerStartRandomFilters(t *testing.T) {
 	if m.Active() {
 		t.Fatal("после Wait активный прогон должен исчезнуть")
 	}
+}
+
+// TestRunManagerHintUpdatesHintsUsed проверяет, что статус активной сессии
+// видит подсказку, полученную командой hint из терминала, а не только из UI.
+func TestRunManagerHintUpdatesHintsUsed(t *testing.T) {
+	srv := newTestServer(t)
+	m := newRunManager(context.Background(), runner.Options{
+		ScenariosDir: srv.cfg.ScenariosDir,
+		Store:        srv.store,
+		Adapter:      webTestAdapter{},
+	}, srv.hub)
+
+	c := &wsClient{send: make(chan []byte, 1024), done: make(chan struct{})}
+	srv.hub.add(c)
+
+	if err := m.Start("1", nil, nil); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := m.SendLine("hint"); err != nil {
+		t.Fatalf("SendLine hint: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for m.HintsUsed() != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("HintsUsed = %d, ожидалось 1", m.HintsUsed())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := m.SendLine("giveup"); err != nil {
+		t.Fatalf("SendLine giveup: %v", err)
+	}
+	m.Wait()
 }
 
 // TestRunManagerStartLifecycle проходит полный путь веб-прогона без Docker:

@@ -5,26 +5,31 @@
     "ops-incident": {
       label: "OPS",
       chip: "Ops",
+      short: "OPS",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"></polyline></svg>'
     },
     "sql-correctness": {
       label: "SQL",
       chip: "SQL",
+      short: "SQL",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"></path></svg>'
     },
     "connection-pooling": {
       label: "PGBOUNCER",
       chip: "PgBouncer",
+      short: "PGB",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="4" rx="1"></rect><rect x="4" y="10" width="16" height="4" rx="1"></rect><rect x="4" y="16" width="16" height="4" rx="1"></rect></svg>'
     },
     "haproxy": {
       label: "HAPROXY",
       chip: "HAProxy",
+      short: "HA",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h6"></path><path d="M10 7l3-3"></path><path d="M10 7l3 3"></path><path d="M20 17h-6"></path><path d="M14 17l-3-3"></path><path d="M14 17l-3 3"></path></svg>'
     },
     "dcs": {
       label: "DCS",
       chip: "DCS",
+      short: "DCS",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="19" cy="6" r="2"></circle><circle cx="19" cy="18" r="2"></circle><path d="M7 11l10-4"></path><path d="M7 13l10 4"></path></svg>'
     }
   };
@@ -43,9 +48,12 @@
   // Длина имени вкладки: как у ярлыков файлов в проводниках Windows/macOS.
   const TAB_NAME_MAX = 20;
   const TABS_KEY = "walrus.term.tabs";
-  // Высота терминала: ручка под панелью, значение запоминается.
-  const TERM_HEIGHT_KEY = "walrus.term.height";
-  const TERM_MIN_HEIGHT = 260;
+  // Ширина левой колонки: тянется за правый край и запоминается.
+  const RAIL_WIDTH_KEY = "walrus.rail.width";
+  const RAIL_MIN_WIDTH = 300;
+  const RAIL_MAX_WIDTH = 640;
+  // Сколько карточек сценариев должно быть видно в списке (половина последней).
+  const VISIBLE_SCENARIO_ROWS = 4.5;
 
   const state = {
     scenarios: [],
@@ -59,7 +67,7 @@
     query: "",
     card: null,
     selectedID: null,
-    revealed: 0,
+    sessionHints: 0,
     active: false,
     activeScenario: null,
     hadSession: false,
@@ -71,6 +79,9 @@
   };
 
   const el = {
+    appShell: document.querySelector(".app-shell"),
+    rail: document.querySelector(".scenario-rail"),
+    railResizer: document.getElementById("rail-resizer"),
     railEyebrow: document.getElementById("rail-eyebrow"),
     railCount: document.getElementById("rail-count"),
     railSummary: document.getElementById("rail-summary"),
@@ -99,26 +110,14 @@
     runLabel: document.getElementById("run-scenario-label"),
     copyCli: document.getElementById("copy-cli-btn"),
     copyCliLabel: document.getElementById("copy-cli-label"),
-
-    metaBest: document.getElementById("meta-best"),
-    metaHints: document.getElementById("meta-hints"),
-    metaCategory: document.getElementById("meta-category"),
-    metaHealth: document.getElementById("meta-health"),
+    record: document.getElementById("scenario-record"),
 
     hintsCounter: document.getElementById("hints-counter"),
     hintList: document.getElementById("hint-list"),
-    pbBest: document.getElementById("pb-best"),
-    pbHints: document.getElementById("pb-hints"),
-    pbCmd: document.getElementById("pb-cli-cmd"),
-    pbCopy: document.getElementById("pb-copy-btn"),
-
-    sessionState: document.getElementById("session-state"),
-    sessionText: document.getElementById("session-text"),
-    sessionOpen: document.getElementById("session-open"),
+    hintsNote: document.getElementById("hints-note"),
     sessionCancel: document.getElementById("session-cancel"),
 
     terminalPanel: document.getElementById("terminal-panel"),
-    resizer: document.getElementById("term-resizer"),
     termTabs: document.getElementById("term-tabs"),
     termNew: document.getElementById("term-new"),
     termBody: document.getElementById("terminal-body"),
@@ -204,6 +203,7 @@
     return {
       label: label,
       chip: cat || "Без категории",
+      short: label.slice(0, 3),
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"></circle></svg>',
     };
   }
@@ -394,11 +394,9 @@
       .join("");
   }
 
+  // Список сценариев идёт по стабильному id, а не по алфавиту.
   function sortedScenarios() {
-    return state.scenarios.slice().sort((a, b) => {
-      const byTitle = String(a.title || "").localeCompare(String(b.title || ""), "ru", { sensitivity: "base" });
-      return byTitle !== 0 ? byTitle : a.id - b.id;
-    });
+    return state.scenarios.slice().sort((a, b) => a.id - b.id);
   }
 
   function scenarioMatchesStatus(sc) {
@@ -439,11 +437,42 @@
       .join("");
   }
 
+  // Короткая метка категории для строки списка: полное имя не помещается
+  // в узкую левую панель, поэтому показываем 2–3 буквы и полное имя в title.
+  function categoryTagHTML(cat) {
+    const meta = categoryMeta(cat);
+    return (
+      '<span class="row-cat" title="Категория: ' +
+      escapeHtml(meta.chip) +
+      '">' +
+      escapeHtml(meta.short || meta.label.slice(0, 3)) +
+      "</span>"
+    );
+  }
+
+  // Компактный уровень для строки: только штрихи, без слова Junior/Middle/Senior.
+  // Цвет и число штрихов дублируют друг друга, полное имя — в title и aria-label.
+  function gradeMeterHTML(grade) {
+    const key = String(grade || "").toLowerCase();
+    const meta = GRADES[key];
+    if (!meta) return "";
+    return (
+      '<span class="row-grade ' +
+      key +
+      '" role="img" aria-label="Уровень: ' +
+      meta.label +
+      '" title="Уровень: ' +
+      meta.label +
+      '"><i></i><i></i><i></i></span>'
+    );
+  }
+
   function renderScenarioList() {
     const scenes = visibleScenarios();
     if (!scenes.length) {
       el.scenarioList.innerHTML =
         '<div class="rail-empty">Ничего не найдено. Измените запрос или фильтры.</div>';
+      scheduleRailSync();
       return;
     }
     el.scenarioList.innerHTML = scenes
@@ -451,26 +480,43 @@
         const selected = state.selectedID === sc.id ? " selected" : "";
         const best = sc.best_time ? formatSeconds(sc.best_time.seconds) : "—";
         const bestClass = sc.best_time ? "" : " empty";
+        const meta = categoryMeta(sc.category);
+        const grade = GRADES[String(sc.grade || "").toLowerCase()];
+        const aria =
+          "Открыть сценарий " +
+          sc.title +
+          " — " +
+          meta.label +
+          (grade ? ", " + grade.label : "");
         return (
           '<button type="button" class="scenario-row' +
           selected +
           '" data-id="' +
           sc.id +
-          '" aria-label="Открыть сценарий ' +
+          '" title="' +
           escapeHtml(sc.title) +
+          '" aria-label="' +
+          escapeHtml(aria) +
           '">' +
           '<span class="row-main">' +
           '<span class="row-title">' + escapeHtml(sc.title) + "</span>" +
           '<span class="row-desc">' + escapeHtml(sc.description) + "</span>" +
           "</span>" +
           '<span class="row-meta">' +
+          '<span class="row-line">' +
           '<span class="row-id">#' + pad(sc.id) + "</span>" +
+          categoryTagHTML(sc.category) +
+          "</span>" +
+          '<span class="row-line">' +
+          gradeMeterHTML(sc.grade) +
           '<span class="row-best' + bestClass + '">' + best + "</span>" +
+          "</span>" +
           "</span>" +
           "</button>"
         );
       })
       .join("");
+    scheduleRailSync();
   }
 
   // ── scenario card ──────────────────────────────────────────────────────
@@ -483,7 +529,6 @@
         if (token !== openToken) return;
         state.card = card;
         state.selectedID = card.id;
-        state.revealed = 0;
         renderScenario();
         renderScenarioList();
         renderHints();
@@ -505,14 +550,8 @@
       el.detailTitle.removeAttribute("href");
       el.detailDesc.textContent =
         "Слева — список сценариев. Выберите инцидент, чтобы увидеть описание, подсказки и запустить его в терминале.";
-      el.metaBest.textContent = "—";
-      el.metaHints.textContent = "0 / 0";
-      el.metaCategory.textContent = "—";
-      el.pbBest.textContent = "—";
-      el.pbHints.textContent = "—";
-      el.pbCmd.textContent = "walrus run —";
+      renderPersonalBest(null);
       el.copyCli.disabled = true;
-      el.pbCopy.disabled = true;
       el.runBtn.disabled = true;
       renderHints();
       updateSessionControls();
@@ -526,34 +565,90 @@
     el.detailTitle.textContent = card.title;
     el.detailTitle.href = "/scenario/" + card.id;
     el.detailDesc.textContent = card.description;
-    el.metaCategory.textContent = meta.chip;
-    el.metaHealth.textContent = healthText();
-    el.metaHealth.className = "meta-item-val " + healthClass();
-
-    const best = card.best_time ? formatSeconds(card.best_time.seconds) : "—";
-    el.metaBest.textContent = best;
-    el.pbBest.textContent = best;
-    el.pbHints.textContent = card.best_time
-      ? card.best_time.hints_used + " / " + card.hints.length
-      : "— / " + card.hints.length;
-    el.pbCmd.textContent = "walrus run " + card.id;
+    renderPersonalBest(card);
     el.copyCli.disabled = false;
-    el.pbCopy.disabled = false;
     renderHintsCounter();
     updateSessionControls();
   }
 
+  // Личный рекорд — компактная строка под описанием вместо отдельной
+  // meta-строки с категорией, здоровьем кластера и дублирующими счётчиками.
+  function renderPersonalBest(card) {
+    if (!el.record) return;
+    if (!card) {
+      el.record.hidden = true;
+      el.record.innerHTML = "";
+      return;
+    }
+    const total = card.hints ? card.hints.length : 0;
+    let html = '<span class="scenario-record-label">Личный рекорд</span>';
+    if (card.best_time) {
+      html +=
+        '<span class="scenario-record-value">' +
+        escapeHtml(formatSeconds(card.best_time.seconds)) +
+        "</span>";
+      if (total > 0) {
+        html +=
+          '<span class="scenario-record-sep">·</span><span class="scenario-record-hints">подсказок: ' +
+          card.best_time.hints_used +
+          " из " +
+          total +
+          "</span>";
+      }
+    } else {
+      html += '<span class="scenario-record-empty">пока нет</span>';
+    }
+    el.record.innerHTML = html;
+    el.record.hidden = false;
+  }
+
+  // activeForCard: активная сессия относится именно к открытой карточке.
+  // Подсказки списываются только с неё, поэтому при другом запущенном
+  // сценарии кнопки показа заблокированы.
+  function activeForCard() {
+    return !!(
+      state.active &&
+      state.card &&
+      state.activeScenario &&
+      Number(state.activeScenario.id) === Number(state.card.id)
+    );
+  }
+
+  function revealedHints() {
+    const total = state.card ? state.card.hints.length : 0;
+    if (!activeForCard()) return 0;
+    return Math.min(Math.max(Number(state.sessionHints) || 0, 0), total);
+  }
+
+  function renderHintsNote() {
+    if (!el.hintsNote) return;
+    let text;
+    if (!state.card) {
+      text = "Подсказка расходует попытку активной сессии и появляется в терминале.";
+    } else if (!state.card.hints.length) {
+      text = "У этого сценария нет подсказок.";
+    } else if (activeForCard()) {
+      text = "Подсказка расходует попытку сессии и сразу появляется в терминале — как команда hint.";
+    } else if (state.active) {
+      text = "Сейчас идёт другой сценарий. Запустите этот, чтобы открывать его подсказки: каждая расходует попытку сессии.";
+    } else {
+      text = "Сначала запустите сценарий: каждая подсказка расходует попытку сессии и появляется в терминале.";
+    }
+    el.hintsNote.textContent = text;
+  }
+
   function renderHintsCounter() {
     const total = state.card ? state.card.hints.length : 0;
-    const revealed = Math.min(state.revealed, total);
+    const revealed = revealedHints();
     el.hintsCounter.textContent = revealed + " / " + total;
-    el.metaHints.textContent = revealed + " / " + total;
+    renderHintsNote();
   }
 
   function renderHints() {
     const hints = state.card ? state.card.hints : [];
     const total = hints.length;
-    const revealed = Math.min(state.revealed, total);
+    const revealed = revealedHints();
+    const canReveal = activeForCard();
     renderHintsCounter();
 
     if (!state.card) {
@@ -579,12 +674,19 @@
             "</div></div>"
           );
         }
-        const next = idx === revealed;
+        const next = canReveal && idx === revealed;
+        const title = next
+          ? "Показать подсказку: расходует попытку сессии и появится в терминале"
+          : canReveal
+          ? "Сначала откройте предыдущую подсказку"
+          : "Сначала запустите сценарий";
         return (
           '<div class="hint-row masked"><span class="hint-num">' +
           num +
           '</span><div class="hint-masked-body"><div class="hint-bars" aria-hidden="true"><div class="hint-bar"></div><div class="hint-bar short"></div></div><span class="hint-hidden-label">Скрыто</span><button type="button" class="btn-reveal" data-reveal-idx="' +
           idx +
+          '" title="' +
+          title +
           '"' +
           (next ? "" : " disabled") +
           '><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path><circle cx="12" cy="12" r="2.5"></circle></svg><span>Показать</span></button></div></div>'
@@ -597,18 +699,6 @@
   function nodeIsHealthy(node) {
     const s = String(node.state || "").toLowerCase();
     return s === "running" || s === "streaming";
-  }
-
-  function healthText() {
-    if (state.health && state.health.healthy) return "healthy";
-    const nodes = (state.health && state.health.nodes) || [];
-    return nodes.length ? "деградация" : "недоступен";
-  }
-
-  function healthClass() {
-    if (state.health && state.health.healthy) return "healthy";
-    const nodes = (state.health && state.health.nodes) || [];
-    return nodes.length ? "warn" : "danger";
   }
 
   function renderHealth(data) {
@@ -661,11 +751,6 @@
           );
         })
         .join("");
-    }
-
-    if (el.metaHealth) {
-      el.metaHealth.textContent = healthText();
-      el.metaHealth.className = "meta-item-val " + healthClass();
     }
 
     renderEtcdHealth(state.health.etcd);
@@ -975,8 +1060,8 @@
         convertEol: true,
         cursorBlink: true,
         fontFamily: "'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace",
-        fontSize: 13,
-        lineHeight: 1.35,
+        fontSize: 14,
+        lineHeight: 1.4,
         scrollback: 5000,
         theme: {
           background: "#0b0b0b",
@@ -1131,99 +1216,141 @@
     }
   }
 
-  // ── terminal height ────────────────────────────────────────────────────
-  // Высота терминала меняется перетаскиванием ручки под панелью (или
-  // стрелками на ней). Значение ограничено снизу, а сверху — 85% окна,
-  // чтобы панель не превращалась в бесконечную простыню.
+  // ── terminal height и ширина левой колонки ─────────────────────────────
+  // Терминал больше не тянется вручную: его высота подбирается так, чтобы
+  // в левой колонке было видно 4.5 карточки сценариев, а нижние края колонки
+  // и терминала совпадали. Ширина колонки меняется перетаскиванием её края.
   let termFitFrame = 0;
-
-  function termMaxHeight() {
-    return Math.max(TERM_MIN_HEIGHT, Math.round(window.innerHeight * 0.85));
-  }
-
-  function clampTermHeight(value) {
-    return Math.min(Math.max(Math.round(value), TERM_MIN_HEIGHT), termMaxHeight());
-  }
 
   function scheduleTermFit() {
     cancelAnimationFrame(termFitFrame);
     termFitFrame = requestAnimationFrame(() => fitTab(activeTab));
   }
 
-  function setTermHeight(value, persist) {
-    const height = clampTermHeight(value);
-    el.terminalPanel.style.height = height + "px";
-    if (el.resizer) {
-      el.resizer.setAttribute("aria-valuemin", String(TERM_MIN_HEIGHT));
-      el.resizer.setAttribute("aria-valuemax", String(termMaxHeight()));
-      el.resizer.setAttribute("aria-valuenow", String(height));
+  let railSyncFrame = 0;
+
+  function syncRailHeight() {
+    if (!el.rail || !el.terminalPanel || !el.scenarioList) return;
+    if (window.matchMedia("(max-width: 900px)").matches) {
+      el.rail.style.height = "";
+      el.rail.style.maxHeight = "";
+      el.terminalPanel.style.height = "";
+      el.terminalPanel.style.maxHeight = "";
+      return;
     }
+    const railRect = el.rail.getBoundingClientRect();
+    const listRect = el.scenarioList.getBoundingClientRect();
+    const firstRow = el.scenarioList.querySelector(".scenario-row");
+    const rowHeight = firstRow ? firstRow.getBoundingClientRect().height : 87;
+    const listHeight = rowHeight * VISIBLE_SCENARIO_ROWS;
+    const railStyle = getComputedStyle(el.rail);
+    const extraBottom =
+      (parseFloat(railStyle.paddingBottom) || 0) + (parseFloat(railStyle.borderBottomWidth) || 0);
+    const desiredRailHeight = Math.max(
+      320,
+      Math.round(listRect.top - railRect.top + listHeight + extraBottom)
+    );
+    if (Math.abs(railRect.height - desiredRailHeight) > 0.5) {
+      el.rail.style.height = desiredRailHeight + "px";
+      el.rail.style.maxHeight = "none";
+    }
+
+    const termRect = el.terminalPanel.getBoundingClientRect();
+    const railBottom = railRect.top + desiredRailHeight;
+    let termHeight = Math.round(railBottom - termRect.top);
+    if (termHeight < 260) {
+      termHeight = 260;
+      const minRail = Math.round(termRect.top + termHeight - railRect.top);
+      if (minRail > desiredRailHeight) {
+        el.rail.style.height = minRail + "px";
+        el.rail.style.maxHeight = "none";
+      }
+    }
+    if (Math.abs(termRect.height - termHeight) > 0.5) {
+      el.terminalPanel.style.height = termHeight + "px";
+    }
+    el.terminalPanel.style.maxHeight = "none";
+  }
+
+  function scheduleRailSync() {
+    cancelAnimationFrame(railSyncFrame);
+    railSyncFrame = requestAnimationFrame(syncRailHeight);
+  }
+
+  function applyRailWidth(width, persist) {
+    if (!el.appShell) return;
+    const value = Math.min(Math.max(Math.round(width), RAIL_MIN_WIDTH), RAIL_MAX_WIDTH);
+    el.appShell.style.setProperty("--rail-width", value + "px");
     if (persist) {
       try {
-        localStorage.setItem(TERM_HEIGHT_KEY, String(height));
+        localStorage.setItem(RAIL_WIDTH_KEY, String(value));
       } catch (_) {}
     }
     scheduleTermFit();
+    scheduleRailSync();
   }
 
-  function initTermResizer() {
+  function initRailResize() {
     let stored = 0;
     try {
-      stored = Number(localStorage.getItem(TERM_HEIGHT_KEY)) || 0;
+      stored = Number(localStorage.getItem(RAIL_WIDTH_KEY)) || 0;
     } catch (_) {}
-    const fallback = Math.min(Math.max(Math.round(window.innerHeight * 0.58), 320), 760);
-    setTermHeight(stored > 0 ? stored : fallback, false);
+    if (stored > 0) applyRailWidth(stored, false);
+    if (!el.railResizer || !el.rail) return;
 
-    let startY = 0;
-    let startHeight = 0;
     let dragging = false;
+    let startX = 0;
+    let startWidth = 0;
 
     const finish = (event) => {
       if (!dragging) return;
       dragging = false;
-      el.resizer.classList.remove("dragging");
-      document.body.classList.remove("term-resizing");
-      if (event && el.resizer.hasPointerCapture && el.resizer.hasPointerCapture(event.pointerId)) {
+      document.body.classList.remove("rail-resizing");
+      if (
+        event &&
+        el.railResizer.hasPointerCapture &&
+        el.railResizer.hasPointerCapture(event.pointerId)
+      ) {
         try {
-          el.resizer.releasePointerCapture(event.pointerId);
+          el.railResizer.releasePointerCapture(event.pointerId);
         } catch (_) {}
       }
-      // Фиксируем фактическую высоту: она уже зажата в пределах min/max.
-      setTermHeight(el.terminalPanel.getBoundingClientRect().height, true);
+      applyRailWidth(el.rail.getBoundingClientRect().width, true);
     };
 
-    el.resizer.addEventListener("pointerdown", (event) => {
+    el.railResizer.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
+      if (window.matchMedia("(max-width: 900px)").matches) return;
       dragging = true;
-      startY = event.clientY;
-      startHeight = el.terminalPanel.getBoundingClientRect().height;
-      el.resizer.classList.add("dragging");
-      document.body.classList.add("term-resizing");
+      startX = event.clientX;
+      startWidth = el.rail.getBoundingClientRect().width;
+      document.body.classList.add("rail-resizing");
       try {
-        el.resizer.setPointerCapture(event.pointerId);
+        el.railResizer.setPointerCapture(event.pointerId);
       } catch (_) {}
       event.preventDefault();
     });
-
-    el.resizer.addEventListener("pointermove", (event) => {
+    el.railResizer.addEventListener("pointermove", (event) => {
       if (!dragging) return;
-      setTermHeight(startHeight + (event.clientY - startY), false);
+      applyRailWidth(startWidth + (event.clientX - startX), false);
     });
+    el.railResizer.addEventListener("pointerup", finish);
+    el.railResizer.addEventListener("pointercancel", finish);
+  }
 
-    el.resizer.addEventListener("pointerup", finish);
-    el.resizer.addEventListener("pointercancel", finish);
-
-    el.resizer.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-      event.preventDefault();
-      const current = el.terminalPanel.getBoundingClientRect().height;
-      setTermHeight(current + (event.key === "ArrowUp" ? -32 : 32), true);
-    });
-
-    window.addEventListener("resize", () => {
-      // После изменения окна старую высоту могло зажать по максимуму.
-      setTermHeight(el.terminalPanel.getBoundingClientRect().height, false);
-    });
+  function initRailSync() {
+    if (window.ResizeObserver) {
+      const observer = new ResizeObserver(scheduleRailSync);
+      [
+        document.querySelector(".scenario-head"),
+        document.querySelector(".hints-section"),
+        el.terminalPanel,
+      ].forEach((node) => {
+        if (node) observer.observe(node);
+      });
+    }
+    window.addEventListener("resize", scheduleRailSync);
+    scheduleRailSync();
   }
 
   function renderTabs() {
@@ -1465,6 +1592,9 @@
     const tab = runTab() || createRunTab(false);
     if (!tab) return;
     queueRun(tab, line);
+    if (String(line).trim().toLowerCase() === "hint") {
+      scheduleHintsSync();
+    }
   }
 
   // ── shell tab websocket ────────────────────────────────────────────────
@@ -1674,31 +1804,19 @@
     }
 
     if (state.cancelling) {
-      el.sessionState.textContent = "stopping";
-      el.sessionText.textContent = "Останавливаю сценарий и восстанавливаю стенд…";
-    } else if (active) {
-      el.sessionState.textContent = "running";
-      el.sessionText.textContent = activeLabel() + " — ввод идёт во вкладку сценария.";
+      el.sessionCancel.disabled = true;
+      el.sessionCancel.textContent = "Останавливаю…";
     } else {
-      el.sessionState.textContent = "idle";
-      el.sessionText.textContent = "Нет активной сессии.";
+      el.sessionCancel.disabled = false;
+      el.sessionCancel.textContent = "Отменить прогон";
     }
-
-    el.sessionOpen.hidden = !active || !!runTab();
     // Вкладка сценария не закрывается, поэтому остановка прогона живёт
     // отдельной кнопкой: иначе случайный запуск нельзя было бы прервать.
     el.sessionCancel.hidden = !busy;
-    el.sessionCancel.disabled = state.cancelling;
-    el.sessionCancel.textContent = state.cancelling
-      ? "Останавливаю…"
-      : "Отменить и восстановить стенд";
 
     el.btnHint.disabled = !active;
     el.btnDone.disabled = !active;
     el.btnGiveup.disabled = !active;
-    el.hintsCounter.textContent = state.card
-      ? Math.min(state.revealed, state.card.hints.length) + " / " + state.card.hints.length
-      : "0 / 0";
 
     el.runBtn.disabled = !state.card || busy;
     if (state.cancelling) {
@@ -1743,8 +1861,15 @@
           state.cancelling = false;
         }
 
+        const prevScenarioID = state.activeScenario ? state.activeScenario.id : null;
+        const prevHints = state.sessionHints;
         state.active = stillRunning;
-        state.activeScenario = data.scenario || null;
+        state.activeScenario = stillRunning ? data.scenario || null : null;
+        // hints_used берём из активной сессии в store: так счётчик меняется
+        // и после команды hint в терминале/CLI, а не только из веб-кнопки.
+        state.sessionHints = stillRunning ? Math.max(0, Number(data.hints_used) || 0) : 0;
+        const nextScenarioID = state.activeScenario ? state.activeScenario.id : null;
+        const hintsChanged = prevHints !== state.sessionHints || prevScenarioID !== nextScenarioID;
         if (state.active) state.hadSession = true;
         if (!state.active) {
           state.runStarting = false;
@@ -1762,6 +1887,9 @@
         updateSessionControls();
         renderTabs();
         updateTermStatus();
+        if (hintsChanged || wasActive !== state.active) {
+          renderHints();
+        }
 
         if (wasActive && !state.active) {
           // Прогон завершился: подтянуть рекорд и обновить каталог.
@@ -1814,15 +1942,51 @@
     openScenario(sc.id).then(() => runScenario(sc.id));
   }
 
+  let hintsSyncTimers = [];
+  // scheduleHintsSync подтягивает hints_used активной сессии вскоре после
+  // команды hint: подсказка могла прийти из терминала, кнопки под терминалом
+  // или из блока подсказок. Несколько попыток страхуют гонку с обработкой
+  // строки в runner.
+  function scheduleHintsSync() {
+    hintsSyncTimers.forEach((timer) => clearTimeout(timer));
+    hintsSyncTimers = [150, 400, 1000].map((ms) => setTimeout(loadStatus, ms));
+  }
+
+  function requestHint() {
+    if (!state.card) return;
+    if (!state.active) {
+      toast("Сначала запустите сценарий: подсказка расходует попытку сессии.");
+      return;
+    }
+    if (!activeForCard()) {
+      toast("Сейчас идёт другой сценарий — откройте его карточку, чтобы брать его подсказки.");
+      return;
+    }
+    const total = state.card.hints.length;
+    if (revealedHints() >= total) {
+      toast("Подсказок больше нет.");
+      return;
+    }
+    if (!sendCommand("hint")) return;
+    // Не ждём опроса статуса: следующая подсказка появляется сразу, а
+    // следующий loadStatus подтвердит счётчик из store.
+    state.sessionHints = Math.min(revealedHints() + 1, total);
+    renderHints();
+  }
+
   function sendCommand(cmd) {
     if (!state.active) {
       toast("Сначала запустите сценарий.");
-      return;
+      return false;
     }
     const tab = runTab() || createRunTab(true);
-    if (!tab) return;
+    if (!tab) return false;
     activateTab(tab);
     queueRun(tab, cmd);
+    if (String(cmd).trim().toLowerCase() === "hint") {
+      scheduleHintsSync();
+    }
+    return true;
   }
 
   // ── tab lifecycle ──────────────────────────────────────────────────────
@@ -1984,9 +2148,8 @@
     return null;
   }
 
-  // cancelActiveRun останавливает прогон и восстанавливает стенд. Раньше это
-  // умела только красная кнопка на вкладке сценария; теперь вкладка
-  // несворачиваемая и неудаляемая, поэтому действие вынесено в панель сессии.
+  // cancelActiveRun останавливает прогон и восстанавливает стенд. Кнопка
+  // «Отменить прогон» стоит рядом с чипом сессии в шапке карточки.
   function cancelActiveRun() {
     if (!state.active && !state.runStarting) return;
     if (state.cancelling) return;
@@ -2006,7 +2169,7 @@
     const tab = activeTab;
     if (!tab) return;
     if (tab.kind === "run") {
-      toast("Вкладка сценария не закрывается. Остановить прогон — «Отменить» в панели сессии.");
+      toast("Вкладка сценария не закрывается. Остановить прогон — «Отменить прогон» рядом с чипом сессии.");
       return;
     }
 
@@ -2112,12 +2275,7 @@
   el.hintList.addEventListener("click", (event) => {
     const btn = event.target.closest(".btn-reveal");
     if (!btn || btn.disabled) return;
-    const total = state.card ? state.card.hints.length : 0;
-    if (state.revealed < total) {
-      state.revealed += 1;
-      renderHints();
-      updateSessionControls();
-    }
+    requestHint();
   });
 
   // Логотип и активная ссылка «Консоль» — не действия: ни перезагрузки,
@@ -2140,19 +2298,10 @@
       el.copyCliLabel.textContent = original;
     }, 1400);
   });
-  el.pbCopy.addEventListener("click", () => {
-    if (!state.card) return;
-    copyText("walrus run " + state.card.id);
-  });
 
   el.btnHint.addEventListener("click", () => sendCommand("hint"));
   el.btnDone.addEventListener("click", () => sendCommand("done"));
   el.btnGiveup.addEventListener("click", () => sendCommand("giveup"));
-
-  el.sessionOpen.addEventListener("click", () => {
-    const tab = runTab() || createRunTab(true);
-    if (tab) activateTab(tab);
-  });
 
   el.termTabs.addEventListener("click", (event) => {
     const btn = event.target.closest("[data-tab]");
@@ -2402,7 +2551,8 @@
     createShellTab(false);
   }
 
-  initTermResizer();
+  initRailResize();
+  initRailSync();
 
   // Переходы из каталога: ?node=pg2 открывает psql к узлу, ?scenario=5 —
   // карточку сценария. Ссылки живут в шапке каталога и в его карточках.

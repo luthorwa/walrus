@@ -232,6 +232,7 @@ func (s *server) handleRunStatus(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"active": active}
 	if active {
 		resp["scenario"] = ref
+		resp["hints_used"] = s.runs.HintsUsed()
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

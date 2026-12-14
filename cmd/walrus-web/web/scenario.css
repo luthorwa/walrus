@@ -1,5 +1,5 @@
 /* Карточка сценария — отдельная страница. Общие токены, топбар, панели,
-   подсказки, кнопки и мета-полоса берутся из app.css; здесь раскладка. */
+   подсказки и кнопки берутся из app.css; здесь раскладка. */
 
 /* Консоль держит body без прокрутки: её панели скроллятся сами. Карточка —
    обычная страница, поэтому возвращаем прокрутку body. */
@@ -28,7 +28,7 @@ body {
 
 .back-link {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--text-muted);
   text-decoration: none;
   padding: 4px 0;
@@ -54,7 +54,7 @@ body {
 }
 
 .detail-title {
-  font-size: 38px;
+  font-size: 40px;
   line-height: 1.15;
   font-weight: 500;
   letter-spacing: -0.028em;
@@ -65,7 +65,7 @@ body {
 
 .detail-desc {
   max-width: 70ch;
-  font-size: 14px;
+  font-size: 15.5px;
   line-height: 1.55;
   color: var(--text-secondary);
 }
@@ -87,10 +87,6 @@ body {
   pointer-events: none;
 }
 
-.scenario-page .meta-strip {
-  margin-bottom: 16px;
-}
-
 /* ── Подсказки и рекорд ─────────────────────────────────────────────────── */
 
 .scenario-grid {
@@ -110,7 +106,7 @@ body {
 .shared-note {
   margin-top: 16px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12.5px;
   line-height: 1.6;
   color: var(--text-muted);
 }
@@ -130,7 +126,7 @@ body {
   gap: 10px;
   max-width: 90ch;
   margin: 0 0 14px;
-  font-size: 14px;
+  font-size: 15.5px;
   line-height: 1.6;
   color: var(--text-secondary);
 }
@@ -162,14 +158,14 @@ body {
 }
 
 .scenario-error-title {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 500;
   color: var(--text-primary);
   margin-bottom: 8px;
 }
 
 .scenario-error-text {
-  font-size: 13px;
+  font-size: 14.5px;
   color: var(--text-secondary);
   margin-bottom: 16px;
 }
@@ -198,10 +194,6 @@ body {
   .scenario-grid {
     grid-template-columns: 1fr;
   }
-
-  .scenario-page .meta-strip {
-    gap: 12px;
-  }
 }
 
 @media (max-width: 640px) {
@@ -210,7 +202,7 @@ body {
   }
 
   .detail-title {
-    font-size: 30px;
+    font-size: 32px;
   }
 
   .detail-actions {

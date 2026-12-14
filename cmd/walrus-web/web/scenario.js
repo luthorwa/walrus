@@ -62,7 +62,6 @@
     banner: document.getElementById("session-banner"),
     bannerID: document.getElementById("session-banner-id"),
     header: document.getElementById("scenario-header"),
-    meta: document.getElementById("scenario-meta"),
     grid: document.getElementById("scenario-grid"),
     index: document.getElementById("detail-index"),
     cat: document.getElementById("detail-cat"),
@@ -74,12 +73,9 @@
     runLabel: document.getElementById("run-label"),
     copyCli: document.getElementById("copy-cli"),
     copyCliLabel: document.getElementById("copy-cli-label"),
-    metaBest: document.getElementById("meta-best"),
-    metaHints: document.getElementById("meta-hints"),
-    metaCategory: document.getElementById("meta-category"),
-    metaHealth: document.getElementById("meta-health"),
     hintsCounter: document.getElementById("hints-counter"),
     hintList: document.getElementById("hint-list"),
+    hintsNote: document.getElementById("hints-note"),
     pbBest: document.getElementById("pb-best"),
     pbHints: document.getElementById("pb-hints"),
     pbCmd: document.getElementById("pb-cmd"),
@@ -88,6 +84,7 @@
     solutionCounter: document.getElementById("solution-counter"),
     solutionBody: document.getElementById("solution-body"),
     solutionToggle: document.getElementById("solution-toggle"),
+    solutionNote: document.getElementById("solution-note"),
     error: document.getElementById("scenario-error"),
     errorText: document.getElementById("scenario-error-text"),
   };
@@ -175,9 +172,6 @@
     renderGrade(card.grade);
     el.title.textContent = card.title;
     el.desc.textContent = card.description || "";
-    el.metaBest.textContent = best;
-    el.metaHints.textContent = String(hints.length);
-    el.metaCategory.textContent = meta.chip;
     el.pbBest.textContent = best;
     el.pbHints.textContent = card.best_time
       ? card.best_time.hints_used + " / " + hints.length
@@ -200,21 +194,42 @@
       el.solutionPanel.hidden = true;
       return;
     }
+    // Во время активной сессии разбор закрыт: иначе его можно подсмотреть
+    // бесплатно, пока идёт попытка.
+    const locked = !!state.active;
+    if (locked) state.solutionOpen = false;
     el.solutionPanel.hidden = false;
     el.solutionBody.innerHTML = solution
       .split(/\n\s*\n/)
       .map((part) => "<p>" + escapeHtml(part).replace(/\n/g, "<br>") + "</p>")
       .join("");
-    el.solutionBody.hidden = !state.solutionOpen;
-    el.solutionToggle.setAttribute("aria-expanded", state.solutionOpen ? "true" : "false");
-    el.solutionToggle.textContent = state.solutionOpen ? "Скрыть разбор" : "Показать разбор";
-    el.solutionCounter.textContent = state.solutionOpen ? "открыт" : "скрыт";
+    el.solutionBody.hidden = locked || !state.solutionOpen;
+    el.solutionToggle.disabled = locked;
+    el.solutionToggle.setAttribute("aria-expanded", !locked && state.solutionOpen ? "true" : "false");
+    el.solutionToggle.textContent = locked
+      ? "Недоступно во время сессии"
+      : state.solutionOpen
+      ? "Скрыть разбор"
+      : "Показать разбор";
+    el.solutionCounter.textContent = locked ? "заблокирован" : state.solutionOpen ? "открыт" : "скрыт";
+    if (el.solutionNote) {
+      el.solutionNote.textContent = locked
+        ? "На время активной сессии разбор недоступен — дождитесь её завершения."
+        : "Подробное объяснение причины, исправления и профилактики. Здесь спойлеры — открывайте после самостоятельной попытки.";
+    }
   }
 
   function renderHints() {
     const card = state.card;
     const hints = card && card.hints ? card.hints : [];
-    el.hintsCounter.textContent = state.revealed.size + " / " + hints.length;
+    const locked = !!state.active;
+    const revealed = locked ? new Set() : state.revealed;
+    el.hintsCounter.textContent = revealed.size + " / " + hints.length;
+    if (el.hintsNote) {
+      el.hintsNote.innerHTML = locked
+        ? "На время активной сессии подсказки недоступны — дождитесь её завершения."
+        : 'Подсказки в карточке не расходуют попытку. Команда <code>hint</code> в терминале — расходует.';
+    }
     if (!hints.length) {
       el.hintList.innerHTML = '<p class="panel-empty">У этого сценария нет подсказок.</p>';
       return;
@@ -222,7 +237,7 @@
     el.hintList.innerHTML = hints
       .map((text, idx) => {
         const num = String(idx + 1).padStart(2, "0");
-        if (state.revealed.has(idx)) {
+        if (revealed.has(idx)) {
           return (
             '<div class="hint-row"><span class="hint-num">' +
             num +
@@ -238,7 +253,9 @@
           idx +
           '" aria-label="Показать подсказку ' +
           num +
-          '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path><circle cx="12" cy="12" r="2.5"></circle></svg><span>Показать</span></button></div></div>'
+          '"' +
+          (locked ? ' disabled title="Недоступно во время активной сессии"' : "") +
+          '><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path><circle cx="12" cy="12" r="2.5"></circle></svg><span>Показать</span></button></div></div>'
         );
       })
       .join("");
@@ -288,8 +305,18 @@
     return api("/api/run/status")
       .then((data) => {
         setConn(true);
+        const wasActive = !!state.active;
         state.active = data.active && data.scenario ? data.scenario : null;
+        const isActive = !!state.active;
+        if (isActive) {
+          state.revealed.clear();
+          state.solutionOpen = false;
+        }
         renderRun();
+        if (wasActive !== isActive) {
+          renderHints();
+          renderSolution();
+        }
       })
       .catch(() => setConn(false));
   }
@@ -301,22 +328,7 @@
     return s === "running" || s === "streaming";
   }
 
-  function healthText() {
-    if (state.health && state.health.healthy) return "healthy";
-    const nodes = (state.health && state.health.nodes) || [];
-    return nodes.length ? "деградация" : "недоступен";
-  }
-
-  function healthClass() {
-    if (state.health && state.health.healthy) return "healthy";
-    const nodes = (state.health && state.health.nodes) || [];
-    return nodes.length ? "warn" : "danger";
-  }
-
   function renderHealth() {
-    el.metaHealth.textContent = healthText();
-    el.metaHealth.className = "meta-item-val " + healthClass();
-
     const fallback = [
       { name: "pg1", role: "—", state: "" },
       { name: "pg2", role: "—", state: "" },
@@ -428,7 +440,6 @@
 
   function showError(message) {
     el.header.hidden = true;
-    el.meta.hidden = true;
     el.grid.hidden = true;
     if (el.solutionPanel) el.solutionPanel.hidden = true;
     el.runLink.hidden = true;
@@ -491,7 +502,7 @@
 
   el.hintList.addEventListener("click", (event) => {
     const btn = event.target.closest("[data-hint]");
-    if (!btn) return;
+    if (!btn || btn.disabled || state.active) return;
     const idx = Number(btn.dataset.hint);
     if (!Number.isInteger(idx) || state.revealed.has(idx)) return;
     state.revealed.add(idx);
@@ -501,6 +512,7 @@
   el.copyCli.addEventListener("click", copyCommand);
 
   el.solutionToggle.addEventListener("click", () => {
+    if (state.active) return;
     state.solutionOpen = !state.solutionOpen;
     renderSolution();
   });
