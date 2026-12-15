@@ -35,8 +35,9 @@ type Options struct {
 	ScenariosDir string
 	StateDB      string
 	Nodes        map[string]int
-	// DBHost - адрес, на котором опубликованы порты PostgreSQL (localhost для
-	// CLI, host.docker.internal для сервиса в контейнере).
+	// DBHost - адрес портов PostgreSQL. И CLI на хосте, и сервис в контейнере
+	// используют localhost: контейнер публикует те же номера наружу только на
+	// 127.0.0.1 и поднимает пробросы к docker-именам (WALRUS_WEB_FORWARD).
 	DBHost string
 
 	In     io.Reader

@@ -23,6 +23,14 @@ import (
 
 const defaultLatestURL = "https://api.github.com/repos/luthorwa/walrus/releases/latest"
 
+// Ограничения на размер ответов: без них подменённый или сломанный сервер
+// мог бы отдать бесконечный поток и съесть память/диск.
+const (
+	maxReleaseBytes   = 1 << 20   // JSON последнего релиза
+	maxChecksumsBytes = 1 << 20   // checksums.txt
+	maxBinaryBytes    = 128 << 20 // бинарник walrus (~25 МБ)
+)
+
 type Asset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
@@ -105,7 +113,7 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 		return Release{}, fmt.Errorf("последний релиз: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var rel Release
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxReleaseBytes)).Decode(&rel); err != nil {
 		return Release{}, fmt.Errorf("разбор ответа релиза: %w", err)
 	}
 	if strings.TrimSpace(rel.TagName) == "" {
@@ -222,7 +230,7 @@ func (c *Client) fetchBytes(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	return io.ReadAll(io.LimitReader(resp.Body, maxChecksumsBytes))
 }
 
 func parseChecksums(data []byte) map[string]string {
@@ -291,9 +299,14 @@ func (c *Client) Install(ctx context.Context, res CheckResult, target string) er
 	}()
 
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), resp.Body); err != nil {
+	written, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, maxBinaryBytes+1))
+	if err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("загрузка %s: %w", res.AssetName, err)
+	}
+	if written > maxBinaryBytes {
+		_ = tmp.Close()
+		return fmt.Errorf("файл %s больше %d байт", res.AssetName, maxBinaryBytes)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("закрытие временного файла: %w", err)

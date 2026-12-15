@@ -117,9 +117,9 @@ func nodePort(nodes map[string]int, containerName string) (int, error) {
 	return port, nil
 }
 
-// dsnFor строит DSN к узлу. host задаёт адрес, на котором опубликованы порты:
-// CLI работает на хосте (localhost), веб-сервис в контейнере - через
-// host.docker.internal.
+// dsnFor строит DSN к узлу. host задаёт адрес, на котором доступны порты:
+// CLI работает на хосте (localhost), сервис в контейнере поднимает те же
+// номера через WALRUS_WEB_FORWARD, поэтому тоже использует localhost.
 func dsnFor(host string, nodes map[string]int, containerName string) (string, error) {
 	port, err := nodePort(nodes, containerName)
 	if err != nil {

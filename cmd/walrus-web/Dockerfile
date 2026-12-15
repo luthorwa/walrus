@@ -17,7 +17,7 @@ RUN npm init -y >/dev/null 2>&1 \
     && cp -R node_modules/@xterm/xterm/css node_modules/@xterm/xterm/lib /out/xterm/ \
     && cp -R node_modules/@xterm/addon-fit/lib /out/addon-fit/
 
-FROM golang:1.27-alpine AS build
+FROM golang:1.27.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -54,7 +54,7 @@ ENV WALRUS_WEB_ADDR=0.0.0.0:8080 \
     WALRUS_WEB_STATIC_DIR=/app/web \
     WALRUS_SCENARIOS_DIR=/app/scenarios \
     WALRUS_STATE_DB=/data/state.db \
-    WALRUS_DB_HOST=host.docker.internal \
+    WALRUS_DB_HOST=localhost \
     WALRUS_READONLY=1
 
 EXPOSE 8080

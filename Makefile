@@ -29,7 +29,7 @@ LDFLAGS := -X github.com/luthorwa/walrus/internal/version.Version=$(VERSION) \
 	-X github.com/luthorwa/walrus/internal/version.Date=$(BUILD_DATE)
 PLATFORMS ?= darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 
-.PHONY: build install update dist release-assets test fmt vet clean web web-deps
+.PHONY: build install update dist release-assets test fmt vet vulncheck clean web web-deps
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/walrus
@@ -88,6 +88,14 @@ fmt:
 
 vet:
 	$(GO) vet ./...
+
+# Проверка известных уязвимостей в зависимостях и стандартной библиотеке.
+# Требует сети: скачивает базу уязвимостей и сам govulncheck. Ненулевой код
+# не валит make: govulncheck возвращает 3 и тогда, когда уязвимость есть
+# только в неиспользуемых путях (сейчас так с github.com/docker/docker),
+# поэтому итог нужно читать в выводе.
+vulncheck:
+	-$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 clean:
 	rm -f $(BIN) $(WEB_BIN)

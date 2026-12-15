@@ -14,6 +14,10 @@
 #Порты на хосте: 5432/5433/5434 (pg1/pg2/pg3), 8008/8009/8010 (REST API),
 #2379/12379/22379 (клиентские порты etcd), 6432 (PgBouncer),
 #127.0.0.1:8080 (веб-интерфейс walrus-web).
+#
+#ВСЕ порты опубликованы только на 127.0.0.1: стенд без аутентификации не
+#должен быть доступен из локальной сети. Контейнер walrus-web при этом ходит
+#к сервисам по их docker-именам через WALRUS_WEB_FORWARD (см. сервис ниже).
 #=============================================================================
 name: walrus
 
@@ -37,10 +41,20 @@ volumes:
   pg2-data:
   pg3-data:
 
+#Логи контейнеров: json-file без ротации по умолчанию растёт бесконечно.
+#Стенд долгоживущий (update/restart без пересоздания томов), поэтому держим
+#не больше 30 МБ на контейнер.
+x-logging: &walrus-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-walrus-image: &walrus-image
   image: ${WALRUS_LAB_IMAGE:-ghcr.io/luthorwa/walrus-lab:16}
   restart: unless-stopped
   init: true
+  logging: *walrus-logging
   networks:
     - walrus
   ulimits:
@@ -144,9 +158,9 @@ services:
       WALRUS_REST_CONNECT_ADDRESS: pg1:8008
       WALRUS_DCS_WAIT_HOSTS: dcs1 dcs2 dcs3
     ports:
-      # SQL-порты остаются на всех интерфейсах: контейнер walrus-web ходит
-      # к ним через host.docker.internal, а на Linux это внешний адрес хоста.
-      - "5432:5432"
+      # SQL только на loopback: снаружи стенд не должен быть виден. Контейнер
+      # walrus-web ходит к pg1 по docker-имени через свой проброс.
+      - "127.0.0.1:5432:5432"
       # REST API Patroni управляет кластером (failover, pause): только localhost.
       - "127.0.0.1:8008:8008"
     volumes:
@@ -164,7 +178,7 @@ services:
       WALRUS_REST_CONNECT_ADDRESS: pg2:8008
       WALRUS_DCS_WAIT_HOSTS: dcs1 dcs2 dcs3
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
       - "127.0.0.1:8009:8008"
     volumes:
       - pg2-data:/var/lib/postgresql/16/data
@@ -181,7 +195,7 @@ services:
       WALRUS_REST_CONNECT_ADDRESS: pg3:8008
       WALRUS_DCS_WAIT_HOSTS: dcs1 dcs2 dcs3
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
       - "127.0.0.1:8010:8008"
     volumes:
       - pg3-data:/var/lib/postgresql/16/data
@@ -208,8 +222,8 @@ services:
       pg3:
         condition: service_started
     ports:
-      - "5000:5000"
-      - "5001:5001"
+      - "127.0.0.1:5000:5000"
+      - "127.0.0.1:5001:5001"
       # Статистика HAProxy без аутентификации: только localhost.
       - "127.0.0.1:7000:7000"
     healthcheck:
@@ -244,8 +258,8 @@ services:
       haproxy:
         condition: service_started
     ports:
-      # Пул нужен контейнеру walrus-web по host.docker.internal, как и SQL-порты.
-      - "6432:6432"
+      # Пул нужен и CLI на хосте, и контейнеру walrus-web (через проброс).
+      - "127.0.0.1:6432:6432"
     healthcheck:
       test: ["CMD", "/opt/walrus/docker/healthcheck.sh"]
       interval: 10s
@@ -276,6 +290,7 @@ services:
       dockerfile: cmd/walrus-web/Dockerfile
     container_name: walrus-web
     restart: unless-stopped
+    logging: *walrus-logging
     networks:
       - walrus
     depends_on:
@@ -290,11 +305,13 @@ services:
       WALRUS_WEB_STATIC_DIR: /app/web
       WALRUS_SCENARIOS_DIR: /app/scenarios
       WALRUS_STATE_DB: /data/state.db
-      #Порты PostgreSQL опубликованы на хосте; из контейнера до них доходим
-      #через host-gateway (Docker Desktop и Linux с extra_hosts).
-      WALRUS_DB_HOST: host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      #Порты стенда опубликованы только на loopback хоста, поэтому контейнер
+      #поднимает те же номера на своём localhost и проксирует их по
+      #docker-именам. Так WALRUS_DB_HOST=localhost работает и на хосте, и в
+      #контейнере, а наружу ничего не открывается.
+      WALRUS_WEB_FORWARD: >-
+        127.0.0.1:5432=pg1:5432,127.0.0.1:5433=pg2:5432,127.0.0.1:5434=pg3:5432,
+        127.0.0.1:5000=haproxy:5000,127.0.0.1:5001=haproxy:5001,127.0.0.1:6432=pgbouncer:6432
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - "${HOME}/.walrus:/data"

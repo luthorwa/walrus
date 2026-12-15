@@ -3,6 +3,7 @@
 /dist/
 *.db
 .walrus/
+.walrus-started
 .env
 .DS_Store
 

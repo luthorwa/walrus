@@ -17,9 +17,12 @@ func TestSameOrigin(t *testing.T) {
 		want   bool
 	}{
 		{"без Origin (CLI, тесты)", "", "127.0.0.1:8080", true},
+		{"без Origin, но чужой Host", "", "evil.example:8080", false},
 		{"свой origin", "http://127.0.0.1:8080", "127.0.0.1:8080", true},
 		{"localhost", "http://localhost:8080", "localhost:8080", true},
+		{"IPv6 loopback", "http://[::1]:8080", "[::1]:8080", true},
 		{"чужой хост", "http://evil.example", "127.0.0.1:8080", false},
+		{"DNS rebinding", "http://evil.example:8080", "evil.example:8080", false},
 		{"другой порт", "http://127.0.0.1:9999", "127.0.0.1:8080", false},
 		{"мусор", "://bad", "127.0.0.1:8080", false},
 	}
@@ -93,4 +96,38 @@ func TestWebSocketAcceptsSameOrigin(t *testing.T) {
 		t.Fatalf("свой Origin должен проходить: %v", err)
 	}
 	_ = conn.Close()
+}
+
+func TestLoopbackHost(t *testing.T) {
+	cases := map[string]bool{
+		"127.0.0.1:8080": true,
+		"127.0.0.1":      true,
+		"localhost:8080": true,
+		"LOCALHOST:8080": true,
+		"[::1]:8080":     true,
+		"::1":            true,
+		"192.168.1.5":    false,
+		"evil.example":   false,
+		"":               false,
+	}
+	for host, want := range cases {
+		if got := loopbackHost(host); got != want {
+			t.Errorf("loopbackHost(%q) = %v, ожидалось %v", host, got, want)
+		}
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	s := newServer(config{StaticDir: t.TempDir()}, nil, nil)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/run/status", nil))
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q", got)
+	}
+	if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("X-Frame-Options = %q", got)
+	}
+	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("Referrer-Policy = %q", got)
+	}
 }

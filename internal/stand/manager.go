@@ -349,13 +349,25 @@ func (m *Manager) Start(ctx context.Context, opts StartOptions) error {
 		return err
 	}
 
-	if !opts.Build && !opts.Pull && m.alreadyReady(ctx, dir) {
+	// Отпечаток версии и compose: если он совпал с прошлым запуском, стенд
+	// можно не трогать. Если нет — это обновление бинарника или правка
+	// compose, поэтому образы и контейнеры нужно обновить, даже если старые
+	// ещё healthy.
+	fp := projectFingerprint(dir)
+	sameRelease := fp != "" && readAppliedFingerprint(dir) == fp
+
+	if !opts.Build && !opts.Pull && sameRelease && m.alreadyReady(ctx, dir) {
 		fmt.Fprintf(out, "Стенд уже запущен и здоров.\nВеб-интерфейс: %s\n",
 			termtext.Link(m.webURL(), termtext.ColorEnabled(out)))
 		return nil
 	}
 
-	if err := m.ensureImages(ctx, dir, opts); err != nil {
+	// Открываем state.db до `compose up`: на Linux веб-контейнер работает от
+	// root, и если базу создаст он, файл (и -wal/-shm) останется root-owned, а
+	// CLI на хосте не сможет писать. Пусть первый файл создаёт пользователь.
+	strict := !m.hasActiveSession()
+
+	if err := m.ensureImages(ctx, dir, opts, sameRelease); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "Запуск стенда...")
@@ -364,7 +376,6 @@ func (m *Manager) Start(ctx context.Context, opts StartOptions) error {
 		"up", "-d", "--wait", "--wait-timeout", waitSec); err != nil {
 		return err
 	}
-	strict := !m.hasActiveSession()
 	if err := m.WaitReady(ctx, strict); err != nil {
 		return err
 	}
@@ -373,15 +384,27 @@ func (m *Manager) Start(ctx context.Context, opts StartOptions) error {
 	return nil
 }
 
-func (m *Manager) ensureImages(ctx context.Context, dir string, opts StartOptions) error {
+// ensureImages гарантирует, что локальные образы соответствуют текущей
+// версии/compose. sameRelease=false означает, что бинарник обновили или
+// compose изменился: локальные образы с тем же тегом (:latest) могут быть от
+// прошлой версии, поэтому их нужно обновить через pull.
+func (m *Manager) ensureImages(ctx context.Context, dir string, opts StartOptions, sameRelease bool) error {
 	out := m.out()
 	if opts.Build {
 		fmt.Fprintln(out, "Сборка образов стенда...")
-		return m.compose(ctx, dir, out, "build")
+		if err := m.compose(ctx, dir, out, "build"); err != nil {
+			return err
+		}
+		_ = markApplied(dir)
+		return nil
 	}
 	if opts.Pull {
 		fmt.Fprintln(out, "Загрузка образов стенда...")
-		return m.compose(ctx, dir, out, "pull")
+		if err := m.compose(ctx, dir, out, "pull"); err != nil {
+			return err
+		}
+		_ = markApplied(dir)
+		return nil
 	}
 	raw, _, err := m.composeCapture(ctx, dir, "config", "--images")
 	if err != nil {
@@ -398,14 +421,28 @@ func (m *Manager) ensureImages(ctx context.Context, dir string, opts StartOption
 			break
 		}
 	}
-	if !missing {
+	if !missing && sameRelease {
 		return nil
 	}
-	fmt.Fprintln(out, "Образы стенда не найдены, загружаю готовые...")
-	if err := m.compose(ctx, dir, out, "pull"); err != nil {
-		fmt.Fprintln(out, "Готовые образы недоступны, собираю локально...")
-		return m.compose(ctx, dir, out, "build")
+	if missing {
+		fmt.Fprintln(out, "Образы стенда не найдены, загружаю готовые...")
+	} else {
+		fmt.Fprintln(out, "Обновляю образы стенда...")
 	}
+	if err := m.compose(ctx, dir, out, "pull"); err != nil {
+		if !missing {
+			// Локальные образы уже есть: после обновления бинарника офлайн
+			// лучше поднять стенд на них, чем собирать всё заново. Маркер не
+			// обновляем, чтобы следующий start повторил попытку pull.
+			fmt.Fprintf(out, "Не удалось обновить образы (%v), использую локальные.\n", err)
+			return nil
+		}
+		fmt.Fprintln(out, "Готовые образы недоступны, собираю локально...")
+		if err := m.compose(ctx, dir, out, "build"); err != nil {
+			return err
+		}
+	}
+	_ = markApplied(dir)
 	return nil
 }
 
@@ -458,11 +495,17 @@ func (m *Manager) Reset(ctx context.Context) error {
 	if err := m.compose(ctx, dir, out, "down", "-v"); err != nil {
 		return err
 	}
+	fp := projectFingerprint(dir)
+	sameRelease := fp != "" && readAppliedFingerprint(dir) == fp
+	if err := m.ensureImages(ctx, dir, StartOptions{}, sameRelease); err != nil {
+		return err
+	}
 	waitSec := m.composeWaitTimeout()
 	if err := m.compose(ctx, dir, out,
 		"up", "-d", "--wait", "--wait-timeout", waitSec); err != nil {
 		return err
 	}
+	_ = markApplied(dir)
 	if err := m.WaitReady(ctx, true); err != nil {
 		return err
 	}

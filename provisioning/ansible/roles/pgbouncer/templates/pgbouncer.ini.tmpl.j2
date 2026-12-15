@@ -20,6 +20,12 @@ unix_socket_dir = /var/run/postgresql
 logfile = {{ walrus_pgbouncer_log_dir }}/pgbouncer.log
 pidfile = {{ walrus_pgbouncer_run_dir }}/pgbouncer.pid
 
+;healthcheck (и ручные SHOW) каждые 10 секунд логинятся в admin-консоль.
+;Эти записи не нужны ни пользователю, ни сценариям - оставляем только ошибки.
+log_connections = 0
+log_disconnections = 0
+log_stats = 0
+
 ;transaction pooling: серверное соединение возвращается в пул после COMMIT.
 ;Каждый Step CLI выполняет один запрос на соединение, session pooling не нужен.
 pool_mode = {{ walrus_pgbouncer_pool_mode }}

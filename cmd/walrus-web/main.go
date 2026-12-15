@@ -30,6 +30,9 @@ type config struct {
 	// Shell — оболочка диагностических вкладок. Пусто = bash, затем /bin/sh.
 	Shell string
 	Nodes map[string]int
+	// Forward — TCP-пробросы "listen=target" из WALRUS_WEB_FORWARD.
+	// Нужны контейнеру: порты стенда опубликованы только на loopback хоста.
+	Forward []forwardSpec
 }
 
 func main() {
@@ -55,7 +58,7 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.StateDB, "state-db", envOrDefault("WALRUS_STATE_DB", ""),
 		"путь к SQLite с состоянием (по умолчанию ~/.walrus/state.db)")
 	flag.StringVar(&cfg.DBHost, "db-host", envOrDefault("WALRUS_DB_HOST", ""),
-		"хост опубликованных портов PostgreSQL (localhost; в контейнере host.docker.internal)")
+		"хост портов PostgreSQL (localhost; в контейнере — через WALRUS_WEB_FORWARD)")
 	flag.StringVar(&cfg.StaticDir, "static-dir", envOrDefault("WALRUS_WEB_STATIC_DIR", "cmd/walrus-web/web"),
 		"каталог со статикой (index.html и vendor/xterm)")
 	flag.StringVar(&cfg.Shell, "shell", envOrDefault("WALRUS_SHELL", ""),
@@ -64,6 +67,8 @@ func parseConfig() (config, error) {
 		nodeSpecs = append(nodeSpecs, s)
 		return nil
 	})
+	forwardSpecs := flag.String("forward", envOrDefault("WALRUS_WEB_FORWARD", ""),
+		"TCP-пробросы listen=target через запятую (в контейнере: 127.0.0.1:5432=pg1:5432,...)")
 	flag.Parse()
 
 	nodes, err := runner.ParseNodeOverrides(nodeSpecs)
@@ -71,6 +76,12 @@ func parseConfig() (config, error) {
 		return config{}, err
 	}
 	cfg.Nodes = nodes
+
+	forwards, err := parseForwards(*forwardSpecs)
+	if err != nil {
+		return config{}, err
+	}
+	cfg.Forward = forwards
 	return cfg, nil
 }
 
@@ -86,6 +97,13 @@ func run(cfg config) error {
 		return err
 	}
 	defer client.Close()
+
+	// Пробросы поднимаем до сервера: без них в контейнере не работают SQL-шаги.
+	fwd := newForwarder(cfg.Forward)
+	if err := fwd.Start(); err != nil {
+		return err
+	}
+	defer fwd.Close()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

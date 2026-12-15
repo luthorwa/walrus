@@ -15,6 +15,7 @@ import (
 
 	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/store"
+	"github.com/luthorwa/walrus/internal/version"
 )
 
 const healthyPSJSON = `[
@@ -250,14 +251,115 @@ func TestEnsureProjectExplicitAndEmbedded(t *testing.T) {
 func TestStartAlreadyReady(t *testing.T) {
 	fr := &fakeRunner{}
 	m, out := newStandManager(t, fr)
+	if err := markApplied(m.ProjectDir); err != nil {
+		t.Fatalf("markApplied: %v", err)
+	}
 	if err := m.Start(context.Background(), StartOptions{}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if !strings.Contains(out.String(), "уже запущен") || !strings.Contains(out.String(), "Веб-интерфейс") {
 		t.Fatalf("вывод Start уже готового стенда:\n%s", out.String())
 	}
-	if fr.hasCall(" up -d") {
-		t.Fatalf("для готового стенда не нужен compose up:\n%s", fr.callsText())
+	if fr.hasCall(" up -d") || fr.hasCall(" pull") {
+		t.Fatalf("для готового стенда не нужны compose pull/up:\n%s", fr.callsText())
+	}
+}
+
+func TestStartAfterUpgradePullsAndUps(t *testing.T) {
+	fr := &fakeRunner{}
+	m, out := newStandManager(t, fr)
+	// Стенд поднят прошлой версией: контейнеры healthy, образы есть,
+	// в маркере — старый отпечаток.
+	if err := os.WriteFile(filepath.Join(m.ProjectDir, appliedMarker), []byte("old\n"), 0o600); err != nil {
+		t.Fatalf("запись маркера: %v", err)
+	}
+	if err := m.Start(context.Background(), StartOptions{}); err != nil {
+		t.Fatalf("Start после обновления: %v", err)
+	}
+	if !fr.hasCall(" pull") || !fr.hasCall(" up -d --wait") {
+		t.Fatalf("после обновления нужны pull и up:\n%s", fr.callsText())
+	}
+	if !strings.Contains(out.String(), "Обновляю образы") {
+		t.Fatalf("нет сообщения об обновлении образов:\n%s", out.String())
+	}
+	if got, want := readAppliedFingerprint(m.ProjectDir), projectFingerprint(m.ProjectDir); got != want {
+		t.Fatalf("маркер = %q, ожидался %q", got, want)
+	}
+
+	// Повторный start той же версией — снова короткий путь, без pull и up.
+	fr.mu.Lock()
+	fr.calls = nil
+	fr.mu.Unlock()
+	out.Reset()
+	if err := m.Start(context.Background(), StartOptions{}); err != nil {
+		t.Fatalf("повторный Start: %v", err)
+	}
+	if fr.hasCall(" pull") || fr.hasCall(" up -d") {
+		t.Fatalf("повторный start должен быть no-op:\n%s", fr.callsText())
+	}
+	if !strings.Contains(out.String(), "уже запущен") {
+		t.Fatalf("вывод повторного start:\n%s", out.String())
+	}
+}
+
+func TestStartNewVersionPullsEvenWithSameCompose(t *testing.T) {
+	old := version.Version
+	t.Cleanup(func() { version.Version = old })
+	version.Version = "v1.0.1"
+
+	fr := &fakeRunner{}
+	m, _ := newStandManager(t, fr)
+	if err := markApplied(m.ProjectDir); err != nil {
+		t.Fatalf("markApplied: %v", err)
+	}
+	// Та же машина, тот же compose, но бинарник обновился: тег :latest тот
+	// же, а образ в registry мог измениться.
+	version.Version = "v1.0.2"
+	if err := m.Start(context.Background(), StartOptions{}); err != nil {
+		t.Fatalf("Start после смены версии: %v", err)
+	}
+	if !fr.hasCall(" pull") || !fr.hasCall(" up -d") {
+		t.Fatalf("смена версии должна запускать pull и up:\n%s", fr.callsText())
+	}
+}
+
+func TestStartUpgradeOfflineUsesLocalImages(t *testing.T) {
+	fr := &fakeRunner{}
+	fr.runFn = func(_ context.Context, _ string, _, _ io.Writer, _ string, args ...string) error {
+		if strings.Contains(strings.Join(args, " "), " pull") {
+			return errors.New("registry unavailable")
+		}
+		return nil
+	}
+	m, out := newStandManager(t, fr)
+	if err := os.WriteFile(filepath.Join(m.ProjectDir, appliedMarker), []byte("old\n"), 0o600); err != nil {
+		t.Fatalf("запись маркера: %v", err)
+	}
+	if err := m.Start(context.Background(), StartOptions{}); err != nil {
+		t.Fatalf("Start офлайн после обновления: %v", err)
+	}
+	if fr.hasCall(" build") {
+		t.Fatalf("при наличии локальных образов не нужно пересобирать:\n%s", fr.callsText())
+	}
+	if !fr.hasCall(" up -d --wait") {
+		t.Fatalf("нужен compose up на локальных образах:\n%s", fr.callsText())
+	}
+	if !strings.Contains(out.String(), "использую локальные") {
+		t.Fatalf("нет предупреждения про локальные образы:\n%s", out.String())
+	}
+	if readAppliedFingerprint(m.ProjectDir) == projectFingerprint(m.ProjectDir) {
+		t.Fatal("при неудачном pull маркер не должен обновляться — следующий start повторит попытку")
+	}
+}
+
+func TestStartBuildMarksApplied(t *testing.T) {
+	fr := &fakeRunner{}
+	m, _ := newStandManager(t, fr)
+	if err := m.Start(context.Background(), StartOptions{Build: true}); err != nil {
+		t.Fatalf("Start --build: %v", err)
+	}
+	if got, want := readAppliedFingerprint(m.ProjectDir), projectFingerprint(m.ProjectDir); got == "" || got != want {
+		t.Fatalf("после --build маркер = %q, ожидался %q (иначе следующий start перетрёт локальные образы через pull)", got, want)
 	}
 }
 

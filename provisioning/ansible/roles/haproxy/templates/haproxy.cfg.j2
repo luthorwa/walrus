@@ -22,6 +22,8 @@ defaults
 listen stats
     mode http
     bind *:{{ walrus_haproxy_stats_port }}
+    #healthcheck ходит на stats-страницу каждые 10 секунд: не пишем это в лог.
+    no log
     stats enable
     stats uri /
     stats refresh 5s

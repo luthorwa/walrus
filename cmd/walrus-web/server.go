@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -87,6 +88,12 @@ func noCache(next http.Handler) http.Handler {
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Базовая гигиена: консоль не должна встраиваться во фреймы и не должна
+	// давать браузеру угадывать типы. CSP не ставим: статика собирается без
+	// сборщика, а ломать inline-стили ради заголовка здесь не нужно.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -304,7 +311,14 @@ func matchesQuery(sc *scenario.Scenario, q string) bool {
 // ws://127.0.0.1:8080/api/term/ws и получить root-эквивалентную оболочку.
 // Пустой Origin — не браузер (CLI, тесты): аутентификации у консоли нет,
 // и локальные клиенты всё равно имеют доступ.
+//
+// loopbackHost закрывает DNS rebinding: атакующий домен, перепривязанный к
+// 127.0.0.1, пришлёт Origin, совпадающий с Host, и без проверки Host прошёл бы
+// как «свой».
 func sameOrigin(r *http.Request) bool {
+	if !loopbackHost(r.Host) {
+		return false
+	}
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
@@ -314,6 +328,19 @@ func sameOrigin(r *http.Request) bool {
 		return false
 	}
 	return strings.EqualFold(u.Host, r.Host)
+}
+
+// loopbackHost принимает Host только для localhost/loopback-адресов.
+func loopbackHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // sameOriginRequest дополнительно отсекает межсайтовые POST (CSRF):

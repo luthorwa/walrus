@@ -62,6 +62,7 @@ func extractEmbedded(homeDir func() (string, error)) (string, error) {
 	dir := filepath.Join(parent, hash[:16])
 	ready := filepath.Join(dir, ".ready")
 	if _, err := os.Stat(ready); err == nil {
+		pruneStaleStandDirs(dir)
 		return dir, nil
 	}
 
@@ -115,12 +116,53 @@ func extractEmbedded(homeDir func() (string, error)) (string, error) {
 	}
 	if err := os.Rename(tmp, dir); err != nil {
 		// Другой процесс мог успеть развернуть тот же каталог параллельно.
-		if _, statErr := os.Stat(ready); statErr == nil {
-			return dir, nil
+		if _, statErr := os.Stat(ready); statErr != nil {
+			return "", fmt.Errorf("перемещение каталога ассетов %q: %w", dir, err)
 		}
-		return "", fmt.Errorf("перемещение каталога ассетов %q: %w", dir, err)
 	}
+	pruneStaleStandDirs(dir)
 	return dir, nil
+}
+
+// pruneStaleStandDirs удаляет каталоги прошлых версий встроенных ассетов.
+// Имя каталога — хеш ассетов, поэтому после каждого обновления бинарника
+// рядом появляется ещё одна копия compose-файлов, схемы и исходников
+// (несколько мегабайт). Без чистки они копились бы с каждым релизом.
+//
+// Удаляем только каталоги с маркером .ready и именем из 16 hex-символов:
+// временные каталоги разворачивания (.extract-*) может держать другой процесс,
+// и трогать их нельзя.
+func pruneStaleStandDirs(dir string) {
+	parent := filepath.Dir(dir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	keep := filepath.Base(dir)
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || name == keep || !isStandDirName(name) {
+			continue
+		}
+		candidate := filepath.Join(parent, name)
+		if _, err := os.Stat(filepath.Join(candidate, ".ready")); err != nil {
+			continue
+		}
+		_ = os.RemoveAll(candidate)
+	}
+}
+
+// isStandDirName проверяет, что имя похоже на hash[:16] из extractEmbedded.
+func isStandDirName(name string) bool {
+	if len(name) != 16 {
+		return false
+	}
+	for _, r := range name {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func hasComposeFile(dir string) bool {
