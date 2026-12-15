@@ -137,8 +137,8 @@ func Run(ctx context.Context, opts Options, ref string, filters ...string) error
 		cancelPing()
 		if pingErr != nil {
 			return fmt.Errorf(
-				"Docker недоступен: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`), затем выполните `walrus start`: %w",
-				pingErr)
+				"Docker недоступен: %s, затем выполните `walrus start`: %w",
+				docker.DockerStartHint(), pingErr)
 		}
 		adapter = newDockerAdapter(client, opts.Nodes, opts.DBHost, debugLogger{w: debugOut})
 	}

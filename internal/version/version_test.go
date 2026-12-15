@@ -34,7 +34,27 @@ func TestStringAndReleaseTag(t *testing.T) {
 	}
 
 	Version = ""
-	if !strings.HasPrefix(String(), "dev") || ReleaseTag() != "" {
-		t.Fatalf("пустая версия: String=%q ReleaseTag=%q", String(), ReleaseTag())
+	if !strings.HasPrefix(String(), "dev") || ReleaseTag() != "" || IsRelease() {
+		t.Fatalf("пустая версия: String=%q ReleaseTag=%q IsRelease=%v", String(), ReleaseTag(), IsRelease())
+	}
+}
+
+func TestIsRelease(t *testing.T) {
+	old := Version
+	t.Cleanup(func() { Version = old })
+	cases := map[string]bool{
+		"dev":           false,
+		"fce6c12-dirty": false,
+		"v0.1.0":        true,
+		"1.2.3":         true,
+		"v1.2.3-rc1":    false,
+		"v1.2":          false,
+		"vabc":          false,
+	}
+	for v, want := range cases {
+		Version = v
+		if got := IsRelease(); got != want {
+			t.Errorf("IsRelease(%q) = %v, ожидалось %v", v, got, want)
+		}
 	}
 }

@@ -3,12 +3,18 @@ package cli
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/luthorwa/walrus/internal/stand"
 )
 
 // defaultScenariosDir - каталог сценариев относительно текущей директории.
 // Он остаётся первым кандидатом: при работе из корня репозитория правки в
 // scenarios/ видны без переустановки.
 const defaultScenariosDir = "scenarios"
+
+// embeddedScenariosDir - шов для тестов: по умолчанию разворачивает
+// встроенные сценарии в ~/.walrus/scenarios/<hash>.
+var embeddedScenariosDir = stand.EmbeddedScenariosDir
 
 // resolveScenariosDir выбирает каталог сценариев для запуска "из любой
 // директории".
@@ -18,10 +24,12 @@ const defaultScenariosDir = "scenarios"
 //  2. WALRUS_SCENARIOS_DIR;
 //  3. ./scenarios (разработка из корня репозитория);
 //  4. <каталог бинарника>/scenarios (portable-раскладка);
-//  5. <каталог бинарника>/../share/walrus/scenarios (make install).
+//  5. встроенные в бинарник сценарии, развёрнутые в ~/.walrus/scenarios/<hash>.
 //
-// Если ничего не найдено, возвращается ./scenarios: LoadDir покажет обычную
-// ошибку с путём, а не молча подставит пустой набор.
+// Сценарии всегда соответствуют версии бинарника: отдельная копия в
+// <prefix>/share/walrus больше не нужна и не используется. Если ничего не
+// найдено, возвращается ./scenarios: LoadDir покажет обычную ошибку с путём,
+// а не молча подставит пустой набор.
 func resolveScenariosDir(explicit string) string {
 	if explicit != "" {
 		return explicit
@@ -29,26 +37,27 @@ func resolveScenariosDir(explicit string) string {
 	if dir := os.Getenv("WALRUS_SCENARIOS_DIR"); dir != "" {
 		return dir
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return defaultScenariosDir
+	candidates := []string{defaultScenariosDir}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "scenarios"))
 	}
-	return firstExistingDir(
-		defaultScenariosDir,
-		defaultScenariosDir,
-		filepath.Join(filepath.Dir(exe), "scenarios"),
-		filepath.Join(filepath.Dir(exe), "..", "share", "walrus", "scenarios"),
-	)
+	if dir, ok := findExistingDir(candidates...); ok {
+		return dir
+	}
+	if dir, err := embeddedScenariosDir(); err == nil && dir != "" {
+		return dir
+	}
+	return defaultScenariosDir
 }
 
-// firstExistingDir возвращает первый существующий каталог, иначе fallback.
+// findExistingDir возвращает первый существующий каталог.
 // Вынесено отдельно, чтобы проверять приоритеты без os.Executable.
-func firstExistingDir(fallback string, candidates ...string) string {
+func findExistingDir(candidates ...string) (string, bool) {
 	for _, dir := range candidates {
 		info, err := os.Stat(dir)
 		if err == nil && info.IsDir() {
-			return dir
+			return dir, true
 		}
 	}
-	return fallback
+	return "", false
 }

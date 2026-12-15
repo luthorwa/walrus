@@ -16,6 +16,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"github.com/luthorwa/walrus/internal/docker"
 )
 
 // standNodes - короткие имена узлов стенда и их контейнеры. Порядок задаёт
@@ -516,7 +518,7 @@ func checkDockerDaemon(ctx context.Context, dockerPath string) error {
 		if strings.Contains(lower, "permission denied") {
 			return fmt.Errorf("нет доступа к Docker-сокету: на Linux добавьте пользователя в группу docker или запустите docker через sudo")
 		}
-		return fmt.Errorf("Docker недоступен: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`), затем выполните `walrus start`: %w", err)
+		return fmt.Errorf("Docker недоступен: %s, затем выполните `walrus start`: %w", docker.DockerStartHint(), err)
 	}
 	return nil
 }

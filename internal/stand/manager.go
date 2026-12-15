@@ -190,8 +190,8 @@ func (m *Manager) checkDocker(ctx context.Context) (string, error) {
 		if strings.Contains(combined, "permission denied") {
 			return "", fmt.Errorf("%w: нет доступа к Docker-сокету; на Linux добавьте пользователя в группу docker", ErrDockerUnavailable)
 		}
-		return "", fmt.Errorf("%w: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`) и повторите: %v",
-			ErrDockerUnavailable, err)
+		return "", fmt.Errorf("%w: %s и повторите: %v",
+			ErrDockerUnavailable, docker.DockerStartHint(), err)
 	}
 	return strings.TrimSpace(stdout), nil
 }

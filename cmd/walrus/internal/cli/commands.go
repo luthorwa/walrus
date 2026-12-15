@@ -15,6 +15,7 @@ import (
 	"github.com/luthorwa/walrus/internal/desktop"
 	"github.com/luthorwa/walrus/internal/runner"
 	"github.com/luthorwa/walrus/internal/scenario"
+	"github.com/luthorwa/walrus/internal/selfinstall"
 	"github.com/luthorwa/walrus/internal/stand"
 	"github.com/luthorwa/walrus/internal/store"
 	"github.com/luthorwa/walrus/internal/update"
@@ -35,9 +36,17 @@ type rootOptions struct {
 	in           io.Reader
 	out          io.Writer
 	errOut       io.Writer
-	stand        *stand.Manager   // тестовая подмена lifecycle-менеджера
-	updateClient *update.Client   // тестовая подмена updater'а
-	desktop      *desktop.Manager // тестовая подмена менеджера ярлыка
+	stand        *stand.Manager       // тестовая подмена lifecycle-менеджера
+	updateClient *update.Client       // тестовая подмена updater'а
+	desktop      *desktop.Manager     // тестовая подмена менеджера ярлыка
+	installer    *selfinstall.Manager // тестовая подмена self-install
+}
+
+func (o *rootOptions) selfInstaller() *selfinstall.Manager {
+	if o.installer != nil {
+		return o.installer
+	}
+	return selfinstall.New()
 }
 
 func (o *rootOptions) manager(out io.Writer) *stand.Manager {
@@ -81,7 +90,7 @@ func runCLI(args []string, in io.Reader, out, errOut io.Writer) error {
 	root.SetErr(opts.errOut)
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&opts.scenariosDir, "scenarios-dir", "", "каталог со сценариями (по умолчанию ищется ./scenarios, затем рядом с бинарником и в <prefix>/share/walrus/scenarios)")
+	pf.StringVar(&opts.scenariosDir, "scenarios-dir", "", "каталог со сценариями (по умолчанию ищется ./scenarios, затем рядом с бинарником, иначе используются встроенные)")
 	pf.StringVar(&opts.stateDB, "state-db", "", "путь к SQLite с состоянием (по умолчанию ~/.walrus/state.db)")
 	pf.StringVar(&opts.projectDir, "project-dir", "", "каталог стенда с docker-compose.yml (по умолчанию репозиторий, рядом с бинарником или встроенные ассеты)")
 	pf.StringArrayVar(&opts.nodeSpecs, "node", nil, "переопределение узла name=port (можно несколько раз)")
@@ -99,6 +108,7 @@ func runCLI(args []string, in io.Reader, out, errOut io.Writer) error {
 		newVersionCommand(opts),
 		newUpdateCommand(opts),
 		newDesktopCommand(opts),
+		newInstallCommand(opts),
 	)
 
 	root.SetArgs(args)

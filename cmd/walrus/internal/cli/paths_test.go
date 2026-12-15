@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,30 +23,71 @@ func TestResolveScenariosDir_Env(t *testing.T) {
 	}
 }
 
-// Приоритет: ./scenarios важнее установленного share-каталога.
-func TestFirstExistingDir_PrefersCWD(t *testing.T) {
+// Если ./scenarios есть, он важнее встроенных сценариев.
+func TestResolveScenariosDir_PrefersCWD(t *testing.T) {
+	t.Setenv("WALRUS_SCENARIOS_DIR", "")
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("scenarios", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := embeddedScenariosDir
+	t.Cleanup(func() { embeddedScenariosDir = old })
+	embeddedScenariosDir = func() (string, error) {
+		t.Fatal("встроенные сценарии не должны запрашиваться при наличии ./scenarios")
+		return "", nil
+	}
+
+	if got := resolveScenariosDir(""); got != defaultScenariosDir {
+		t.Fatalf("получено %q, ожидалось %q", got, defaultScenariosDir)
+	}
+}
+
+// Если внешнего каталога нет, используются встроенные сценарии.
+func TestResolveScenariosDir_FallsBackToEmbedded(t *testing.T) {
+	t.Setenv("WALRUS_SCENARIOS_DIR", "")
+	t.Chdir(t.TempDir())
+	embedded := filepath.Join(t.TempDir(), "embedded", "scenarios")
+	old := embeddedScenariosDir
+	t.Cleanup(func() { embeddedScenariosDir = old })
+	embeddedScenariosDir = func() (string, error) { return embedded, nil }
+
+	if got := resolveScenariosDir(""); got != embedded {
+		t.Fatalf("получено %q, ожидалось %q", got, embedded)
+	}
+}
+
+// Если развернуть встроенные сценарии не удалось, остаётся ./scenarios.
+func TestResolveScenariosDir_EmbeddedError(t *testing.T) {
+	t.Setenv("WALRUS_SCENARIOS_DIR", "")
+	t.Chdir(t.TempDir())
+	old := embeddedScenariosDir
+	t.Cleanup(func() { embeddedScenariosDir = old })
+	embeddedScenariosDir = func() (string, error) { return "", errors.New("нет доступа") }
+
+	if got := resolveScenariosDir(""); got != defaultScenariosDir {
+		t.Fatalf("получено %q, ожидалось %q", got, defaultScenariosDir)
+	}
+}
+
+func TestFindExistingDir_PrefersFirst(t *testing.T) {
 	base := t.TempDir()
 	cwd := filepath.Join(base, "cwd")
 	exeDir := filepath.Join(base, "bin")
-	share := filepath.Join(base, "share", "walrus", "scenarios")
-	for _, dir := range []string{cwd, filepath.Join(exeDir, "scenarios"), share} {
+	for _, dir := range []string{cwd, filepath.Join(exeDir, "scenarios")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	got := firstExistingDir("fallback",
-		cwd,
-		filepath.Join(exeDir, "scenarios"),
-		share,
-	)
-	if got != cwd {
-		t.Fatalf("получено %q, ожидалось %q", got, cwd)
+	got, ok := findExistingDir(cwd, filepath.Join(exeDir, "scenarios"))
+	if !ok || got != cwd {
+		t.Fatalf("получено %q, %v, ожидалось %q", got, ok, cwd)
 	}
 }
 
 // Если ./scenarios нет, берём каталог рядом с бинарником.
-func TestFirstExistingDir_BinaryDir(t *testing.T) {
+func TestFindExistingDir_BinaryDir(t *testing.T) {
 	base := t.TempDir()
 	cwd := filepath.Join(base, "cwd")
 	exeScenarios := filepath.Join(base, "bin", "scenarios")
@@ -53,46 +95,28 @@ func TestFirstExistingDir_BinaryDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := firstExistingDir(cwd, exeScenarios, filepath.Join(base, "share"))
-	if got != exeScenarios {
-		t.Fatalf("получено %q, ожидалось %q", got, exeScenarios)
+	got, ok := findExistingDir(cwd, exeScenarios)
+	if !ok || got != exeScenarios {
+		t.Fatalf("получено %q, %v, ожидалось %q", got, ok, exeScenarios)
 	}
 }
 
-// Если рядом с бинарником пусто, берём <prefix>/share/walrus/scenarios.
-func TestFirstExistingDir_ShareDir(t *testing.T) {
+// Ничего не нашли - ok=false, вызывающий сам решает, что делать.
+func TestFindExistingDir_NotFound(t *testing.T) {
 	base := t.TempDir()
-	cwd := filepath.Join(base, "cwd")
-	share := filepath.Join(base, "share", "walrus", "scenarios")
-	if err := os.MkdirAll(share, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	got := firstExistingDir(cwd, filepath.Join(base, "bin", "scenarios"), share)
-	if got != share {
-		t.Fatalf("получено %q, ожидалось %q", got, share)
-	}
-}
-
-// Ничего не нашли - возвращаем fallback, чтобы ошибка указывала на ./scenarios.
-func TestFirstExistingDir_Fallback(t *testing.T) {
-	base := t.TempDir()
-	cwd := filepath.Join(base, "cwd")
-	got := firstExistingDir(cwd, filepath.Join(base, "bin", "scenarios"))
-	if got != cwd {
-		t.Fatalf("получено %q, ожидалось %q", got, cwd)
+	if _, ok := findExistingDir(filepath.Join(base, "cwd"), filepath.Join(base, "bin", "scenarios")); ok {
+		t.Fatal("ожидалось, что каталог не найден")
 	}
 }
 
 // Файл с именем scenarios - не каталог, его игнорируем.
-func TestFirstExistingDir_FileIsNotDir(t *testing.T) {
+func TestFindExistingDir_FileIsNotDir(t *testing.T) {
 	base := t.TempDir()
 	file := filepath.Join(base, "scenarios")
 	if err := os.WriteFile(file, []byte("not a dir"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := firstExistingDir("fallback", file)
-	if got != "fallback" {
-		t.Fatalf("получено %q, ожидалось fallback", got)
+	if _, ok := findExistingDir(file); ok {
+		t.Fatal("файл не должен считаться каталогом сценариев")
 	}
 }

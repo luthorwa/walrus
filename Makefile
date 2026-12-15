@@ -1,7 +1,7 @@
 #Walrus CLI: сборка, установка и проверки.
 #
 #make build                          -> ./walrus
-#make install                        -> $(BINDIR)/walrus + сценарии в $(DATADIR)
+#make install                        -> $(BINDIR)/walrus
 #make install BINDIR=/usr/local/bin  -> конкретный каталог
 #make update                         -> git pull --ff-only + установка в $(LOCALBINDIR)
 #make dist                           -> dist/walrus-<os>-<arch>.tar.gz
@@ -17,7 +17,6 @@ endif
 # Каталог установки для `make update`: там же, где обычно лежит walrus
 # на этой машине. Переопределяется: make update LOCALBINDIR=/usr/local/bin
 LOCALBINDIR ?= $(HOME)/.local/bin
-DATADIR ?= $(shell dirname "$(BINDIR)")/share/walrus
 DISTDIR ?= dist
 GOOS ?= $(shell $(GO) env GOOS)
 GOARCH ?= $(shell $(GO) env GOARCH)
@@ -45,9 +44,8 @@ web-deps:
 	sh ./scripts/web/vendor-xterm.sh
 
 install:
-	install -d "$(BINDIR)" "$(DATADIR)/scenarios"
+	install -d "$(BINDIR)"
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "$(BINDIR)/$(BIN)" ./cmd/walrus
-	cp -R scenarios/. "$(DATADIR)/scenarios/"
 
 # Обновление уже установленной версии: подтянуть main и переустановить.
 # По умолчанию ставит в ~/.local/bin; другой каталог:
@@ -58,11 +56,9 @@ update:
 	"$(LOCALBINDIR)/$(BIN)" list >/dev/null
 
 dist:
-	install -d "$(DISTDIR)/$(DISTNAME)/bin" \
-		"$(DISTDIR)/$(DISTNAME)/share/walrus/scenarios"
+	install -d "$(DISTDIR)/$(DISTNAME)/bin"
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" \
 		-o "$(DISTDIR)/$(DISTNAME)/bin/$(BIN)" ./cmd/walrus
-	cp -R scenarios/. "$(DISTDIR)/$(DISTNAME)/share/walrus/scenarios/"
 	tar -C "$(DISTDIR)" -czf "$(DISTDIR)/$(DISTNAME).tar.gz" "$(DISTNAME)"
 	rm -rf "$(DISTDIR)/$(DISTNAME)"
 

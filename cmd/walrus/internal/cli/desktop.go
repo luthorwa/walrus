@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/luthorwa/walrus/internal/desktop"
+	"github.com/luthorwa/walrus/internal/version"
 )
 
 func newDesktopCommand(opts *rootOptions) *cobra.Command {
@@ -36,11 +37,22 @@ func newDesktopCommand(opts *rootOptions) *cobra.Command {
 			if err := rejectReadonly("walrus desktop"); err != nil {
 				return err
 			}
-			installed, err := manager().Install()
+			out := cmd.OutOrStdout()
+			mgr := manager()
+			if version.IsRelease() {
+				if res, ierr := opts.selfInstaller().Install(); ierr == nil {
+					if opts.desktop == nil {
+						mgr.Executable = func() (string, error) { return res.BinaryPath, nil }
+					}
+					if msg := installNotice(res); msg != "" {
+						fmt.Fprintln(out, msg)
+					}
+				}
+			}
+			installed, err := mgr.Install()
 			if err != nil {
 				return err
 			}
-			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "Приложение: %s\n", installed.AppPath)
 			fmt.Fprintf(out, "Ярлык на рабочем столе: %s\n", installed.ShortcutPath)
 			fmt.Fprintln(out, "Двойной клик запустит стенд, откроет терминал и веб-интерфейс http://127.0.0.1:8080.")

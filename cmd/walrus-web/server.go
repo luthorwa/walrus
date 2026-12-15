@@ -216,7 +216,7 @@ func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusServiceUnavailable, runner.Health{
 				Healthy: false,
 				Nodes:   []runner.HealthNode{},
-				Error:   "Docker недоступен: запустите Docker Desktop или Docker Engine (`sudo systemctl start docker`), затем выполните `walrus start`: " + err.Error(),
+				Error:   "Docker недоступен: " + docker.DockerStartHint() + ", затем выполните `walrus start`: " + err.Error(),
 			})
 			return
 		}

@@ -29,6 +29,29 @@ func String() string {
 	return strings.Join(parts, " · ")
 }
 
+// IsRelease сообщает, что версия похожа на релизную vX.Y.Z (без dev/суффиксов).
+func IsRelease() bool {
+	tag := ReleaseTag()
+	if tag == "" {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(tag, "v"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ReleaseTag возвращает тег версии для сравнения, например v0.2.0.
 // Для dev-сборок возвращает пустую строку.
 func ReleaseTag() string {

@@ -45,6 +45,7 @@ func newStartCommand(opts *rootOptions) *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			printWelcome(out, useColor(out))
+			autoInstallInPath(out, opts)
 			return opts.manager(out).Start(cmd.Context(), stand.StartOptions{
 				Build: build,
 				Pull:  pull,
@@ -81,6 +82,7 @@ func newRestartCommand(opts *rootOptions) *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			printWelcome(out, useColor(out))
+			autoInstallInPath(out, opts)
 			return opts.manager(out).Restart(cmd.Context())
 		},
 	}
