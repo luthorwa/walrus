@@ -1,4 +1,4 @@
-# Walrus :: сценарий pgbouncer-server-idle-timeout-drops-connection
+# Walrus :: сценарий temp-table-lost-after-idle-pause
 #
 # Инъекция: server_idle_timeout снижен до 2 секунд. Приложение создаёт
 # session-scoped объект (TEMP TABLE), делает паузу больше таймаута и пытается
@@ -20,7 +20,7 @@
 id: 85
 grade: middle
 category: connection-pooling
-title: pgbouncer-server-idle-timeout-drops-connection
+title: temp-table-lost-after-idle-pause
 description: "В transaction pooling запрос к временной таблице после пятисекундной паузы падает с ошибкой relation ... does not exist, хотя CREATE TEMP TABLE прошёл в той же клиентской сессии."
 solution: |
   Почему возникает. В transaction pooling PgBouncer держит серверные соединения в пуле и закрывает те, что простаивают дольше server_idle_timeout; здесь таймаут снизили до 2 секунд. TEMP TABLE живёт в рамках серверной сессии, поэтому после паузы клиент прозрачно получил другое соединение, где этой таблицы нет. Обрыва TCP клиент при этом не видит, только ошибку relation does not exist.

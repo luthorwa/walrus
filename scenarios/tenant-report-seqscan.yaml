@@ -1,0 +1,99 @@
+# Walrus :: сценарий tenant-report-seqscan
+#
+# Инъекция: на primary создаётся таблица walrus_param_seqscan.events
+# (50000 строк, индекс по tenant_id) и через ALTER SYSTEM + reload
+# выставляется random_page_cost = 100. Планировщик перестаёт выбирать индекс
+# для выборки tenant_id = 42 (50 строк из 50000) и уходит в Seq Scan.
+# Лечение: ALTER SYSTEM RESET random_page_cost + pg_reload_conf().
+
+id: 105
+grade: middle
+category: ops-incident
+title: tenant-report-seqscan
+description: "Запрос SELECT id, payload FROM walrus_param_seqscan.events WHERE tenant_id = 42 при наличии индекса events_tenant_idx планируется как Seq Scan по всей таблице из 50000 строк, и отчёт стал заметно медленнее, хотя выборка возвращает около 50 строк."
+solution: |
+  Почему возникает. Через ALTER SYSTEM выставлен random_page_cost = 100. Этот параметр задаёт планировщику оценку стоимости случайного чтения страницы; при таком значении индексный путь с десятками случайных обращений кажется дороже последовательного чтения всей таблицы. Для запроса tenant_id = 42, который выбирает около 50 строк из 50000, планировщик выбирает Seq Scan и перестаёт использовать индекс events_tenant_idx, хотя данные и индекс корректны.
+
+  Как исправить. Сравните план и настройку: EXPLAIN (COSTS ON) SELECT id, payload FROM walrus_param_seqscan.events WHERE tenant_id = 42; и SELECT name, setting, source FROM pg_settings WHERE name = 'random_page_cost'. Если значение завышено, верните штатное: ALTER SYSTEM RESET random_page_cost; SELECT pg_reload_conf(); после чего повторите EXPLAIN — должен вернуться индексный доступ по events_tenant_idx (Bitmap Heap Scan с Bitmap Index Scan). Проверьте, что запрос снова использует индекс и время выполнения снизилось.
+
+  Как не допустить. Не меняйте random_page_cost глобально без привязки к типу хранилища: для SSD обычно берут 1.1–2, для HDD около 4, а для отдельных таблиц можно задавать tablespace или настройки роли. После любых изменений планировщика проверяйте EXPLAIN на репрезентативных запросах и следите за pg_stat_statements; обновляйте статистику ANALYZE после массовых загрузок.
+
+  Полезные команды.
+  EXPLAIN (COSTS ON) SELECT id, payload FROM walrus_param_seqscan.events WHERE tenant_id = 42; — покажет, что сейчас выбран Seq Scan вместо индексного доступа по events_tenant_idx.
+  SHOW random_page_cost; SELECT name, setting, source FROM pg_settings WHERE name = 'random_page_cost'; — покажет действующее значение и его источник в postgresql.auto.conf.
+  ALTER SYSTEM RESET random_page_cost; SELECT pg_reload_conf(); — вернёт значение по умолчанию и применит его без рестарта.
+  SELECT walrus_param_seqscan.plan_node(); — вернёт тип верхнего узла плана (Seq Scan при поломке, Bitmap Heap Scan после исправления).
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      DROP SCHEMA IF EXISTS walrus_param_seqscan CASCADE;
+      CREATE SCHEMA walrus_param_seqscan;
+      CREATE TABLE walrus_param_seqscan.events (
+        id integer PRIMARY KEY,
+        tenant_id integer NOT NULL,
+        payload text NOT NULL
+      );
+      INSERT INTO walrus_param_seqscan.events
+      SELECT g, g % 1000, repeat(md5(g::text), 4)
+      FROM generate_series(1, 50000) AS g;
+      CREATE INDEX events_tenant_idx ON walrus_param_seqscan.events (tenant_id);
+      ANALYZE walrus_param_seqscan.events;
+      CREATE FUNCTION walrus_param_seqscan.plan_node() RETURNS text
+      LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id, payload FROM walrus_param_seqscan.events WHERE tenant_id = 42' INTO p;
+        RETURN p->0->'Plan'->>'Node Type';
+      END
+      $f$;
+      SQL
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      ALTER SYSTEM SET random_page_cost = 100;
+      SELECT pg_reload_conf();
+      SQL
+      sleep 1
+
+detect:
+  # Проверяем фактический план выполнения запроса, а не только значение GUC.
+  - type: sql
+    target: primary
+    query: SELECT walrus_param_seqscan.plan_node();
+    expect: "Seq Scan"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Посмотри EXPLAIN (COSTS ON) для запроса по tenant_id = 42 и pg_stats по столбцу tenant_id: индекс events_tenant_idx селективен, но planner выбирает Seq Scan."
+  - "Планировщик оценивает случайное чтение страниц через random_page_cost. Сравни SHOW random_page_cost и pg_settings.source — значение явно завышено в postgresql.auto.conf."
+  - "Сбрось параметр: ALTER SYSTEM RESET random_page_cost; SELECT pg_reload_conf(); После reload проверь EXPLAIN — должен вернуться индексный доступ по events_tenant_idx."
+
+resolve:
+  - type: sql
+    target: primary
+    query: "DROP SCHEMA IF EXISTS walrus_param_seqscan CASCADE;"
+  # Сбрасываем на всех узлах явно: после failover ALTER SYSTEM мог остаться
+  # на другом контейнере.
+  - type: shell
+    target: walrus-pg1
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET random_page_cost;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET random_page_cost;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET random_page_cost;
+      SELECT pg_reload_conf();
+      SQL

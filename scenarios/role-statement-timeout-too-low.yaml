@@ -3,7 +3,7 @@
 id: 71
 grade: junior
 category: ops-incident
-title: role-statement-timeout-too-low
+title: role-queries-canceled-immediately
 description: "Запросы под ролью walrus_jr_timeout обрываются через долю секунды с canceling statement due to statement timeout, хотя у остальных ролей запросы выполняются нормально."
 solution: |
   Почему возникает. Для роли walrus_jr_timeout задан statement_timeout = 100ms. Любой запрос этой роли дольше 100 миллисекунд отменяется сервером, поэтому даже pg_sleep(1) завершается ошибкой, хотя общий statement_timeout в кластере не изменён.

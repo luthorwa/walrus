@@ -1,0 +1,96 @@
+# Walrus :: сценарий report-sort-temporary-file-error
+#
+# Инъекция: на primary создаётся таблица с 8000 широкими строками и
+# temp_file_limit снижается до 64kB через ALTER SYSTEM + reload.
+# Симптом: сортировка таблицы не помещается в work_mem и падает при попытке
+# записать временный файл сверх лимита.
+# Лечение: ALTER SYSTEM RESET temp_file_limit + pg_reload_conf(), убрать схему.
+
+id: 98
+grade: middle
+category: ops-incident
+title: report-sort-temporary-file-error
+description: "Отчётный запрос, который сортирует walrus_param_temp_limit.records по полю payload, падает с ошибкой temporary file size exceeds temp_file_limit (64kB), хотя до изменения настроек тот же запрос на этом объёме данных выполнялся."
+solution: |
+  Почему возникает. Для кластера через ALTER SYSTEM задан temp_file_limit = 64kB. Сортировка 8000 строк не помещается в work_mem и использует временные файлы; как только их суммарный объём в сессии превышает лимит, PostgreSQL прерывает запрос ошибкой temporary file size exceeds temp_file_limit. Ограничение действует на все сессии, где запрос уходит во временные файлы, а не только на конкретный отчёт.
+
+  Как исправить. Проверьте действующее значение и источник: SELECT setting, source FROM pg_settings WHERE name = 'temp_file_limit'. Если лимит выставлен ошибочно, сбросьте его командой ALTER SYSTEM RESET temp_file_limit; SELECT pg_reload_conf(); после чего повторите сортировку — она должна завершиться без ошибки. Если ограничение нужно, задавайте его точечно для роли или базы данных и с запасом больше ожидаемого объёма временных файлов.
+
+  Как не допустить. Не выставляйте глобальный temp_file_limit без расчёта нагрузки: один аналитический запрос может занять диск и задеть остальные отчёты. Используйте лимиты на уровне базы или роли, следите за pg_stat_database.temp_bytes и temp_files и проверяйте тяжёлые сортировки на репрезентативном объёме данных.
+
+  Полезные команды.
+  SHOW temp_file_limit; — покажет действующий лимит временных файлов для сессии.
+  SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'temp_file_limit'; — покажет значение, источник postgresql.auto.conf и ожидание перезагрузки конфига.
+  ALTER SYSTEM RESET temp_file_limit; SELECT pg_reload_conf(); — снимет глобальное ограничение без рестарта PostgreSQL.
+  SELECT count(*) FROM (SELECT payload FROM walrus_param_temp_limit.records ORDER BY payload) s; — воспроизведёт сортировку и позволит проверить, что ошибка ушла.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      DROP SCHEMA IF EXISTS walrus_param_temp_limit CASCADE;
+      CREATE SCHEMA walrus_param_temp_limit;
+      CREATE TABLE walrus_param_temp_limit.records (id integer, payload text NOT NULL);
+      INSERT INTO walrus_param_temp_limit.records
+      SELECT i, repeat(md5(i::text), 60)
+      FROM generate_series(1, 8000) AS g(i);
+      CREATE FUNCTION walrus_param_temp_limit.sort_fails() RETURNS boolean
+      LANGUAGE plpgsql AS $f$
+      BEGIN
+        PERFORM count(*)
+        FROM (SELECT payload FROM walrus_param_temp_limit.records ORDER BY payload) s;
+        RETURN false;
+      EXCEPTION WHEN configuration_limit_exceeded THEN
+        RETURN true;
+      END
+      $f$;
+      SQL
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      ALTER SYSTEM SET temp_file_limit = '64kB';
+      SELECT pg_reload_conf();
+      SQL
+      sleep 1
+
+detect:
+  # Функция реально запускает сортировку и ловит ошибку превышения лимита,
+  # а не просто сверяет setting со значением 64kB.
+  - type: sql
+    target: primary
+    query: SELECT walrus_param_temp_limit.sort_fails();
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Сортировка не помещается в work_mem и уходит во временные файлы. Проверь лимит временных файлов: SHOW temp_file_limit; и SELECT setting, source FROM pg_settings WHERE name = 'temp_file_limit'."
+  - "Действующий лимит 64kB пришёл из postgresql.auto.conf: это глобальный параметр кластера, а не настройка сессии или функции."
+  - "Сбрось параметр и перечитай конфиг: ALTER SYSTEM RESET temp_file_limit; SELECT pg_reload_conf(); Затем повтори сортировку walrus_param_temp_limit.records."
+
+resolve:
+  - type: sql
+    target: primary
+    query: "DROP SCHEMA IF EXISTS walrus_param_temp_limit CASCADE;"
+  # Сбрасываем на всех узлах явно: после failover ALTER SYSTEM мог остаться
+  # на другом контейнере.
+  - type: shell
+    target: walrus-pg1
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET temp_file_limit;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET temp_file_limit;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM RESET temp_file_limit;
+      SELECT pg_reload_conf();
+      SQL

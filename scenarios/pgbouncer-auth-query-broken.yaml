@@ -1,4 +1,4 @@
-# Walrus :: сценарий pgbouncer-auth-query-broken
+# Walrus :: сценарий pgbouncer-login-fails-config-error
 #
 # Инъекция: auth_query в PgBouncer начинает ссылаться на несуществующую
 # функцию. Валидные учётные данные продолжают работать при прямом подключении
@@ -14,7 +14,7 @@
 id: 87
 grade: senior
 category: connection-pooling
-title: pgbouncer-auth-query-broken
+title: pgbouncer-login-fails-config-error
 description: "Вход через PgBouncer на порту 6432 под walrus_admin падает с FATAL: bouncer config error, а прямое подключение к PostgreSQL с тем же паролем работает. Admin console под walrus_admin тоже недоступна."
 solution: |
   Почему возникает. При динамической аутентификации PgBouncer по auth_query ходит в PostgreSQL за хешем пароля клиента, а auth_query начал ссылаться на несуществующую функцию. Пул не может проверить пароль и отвечает bouncer config error ещё до создания backend-соединения, поэтому прямой вход в PostgreSQL, где проверка идёт по pg_authid, продолжает работать.

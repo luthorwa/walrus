@@ -1,0 +1,152 @@
+# Walrus :: сценарий two-transactions-stuck-in-lock-cycle
+#
+# Инъекция: deadlock_timeout поднимается до 10s через ALTER SYSTEM + reload;
+# на primary запускается фоновый цикл из двух psql-сессий, которые обновляют
+# строки 1 и 2 таблицы walrus_deadlock_demo в разном порядке с паузой 1s.
+# Обе сессии входят в настоящий deadlock и висят, пока deadlock_timeout не
+# истечёт. Лечение: вернуть deadlock_timeout и завершить/дождаться сессий.
+
+id: 103
+grade: senior
+category: ops-incident
+title: two-transactions-stuck-in-lock-cycle
+description: "Две транзакции к таблице walrus_deadlock_demo обновляют строки 1 и 2 в разном порядке и надолго зависают в ожидании Lock: обе сессии видны в pg_stat_activity, хотя внешних блокировок и долгих запросов нет."
+solution: |
+  Почему возникает. Сессии walrus_deadlock_demo_a и walrus_deadlock_demo_b захватывают по строке и затем пытаются обновить строку друг друга — образуется взаимная блокировка. PostgreSQL обнаруживает цикл ожидания не сразу: перед проверкой deadlock он ждёт deadlock_timeout. В стенде этот параметр завышен до 10s, поэтому транзакции висят около десяти секунд вместо обычной примерно секунды, а при частых конфликтах это выглядит как зависший кластер.
+
+  Как исправить. Найдите ожидающие сессии и цикл блокировок: SELECT pid, application_name, state, wait_event_type, wait_event FROM pg_stat_activity и pg_blocking_pids(pid). Проверьте SHOW deadlock_timeout и SELECT setting, source, pending_restart FROM pg_settings WHERE name = 'deadlock_timeout'. Верните штатное значение командой ALTER SYSTEM RESET deadlock_timeout; SELECT pg_reload_conf(); Для уже попавших в цикл текущих сессий завершите одну из них через pg_terminate_backend, после чего новые транзакции будут разрешаться примерно за секунду.
+
+  Как не допустить. Не увеличивайте deadlock_timeout без понимания: он нужен не для решения конфликтов, а для того, чтобы плановые проверки deadlock не отнимали CPU у обычных блокировок. Боритесь с причиной — единым порядком захвата строк и короткими транзакциями, а также настройте мониторинг deadlock в логах и pg_stat_database.deadlocks. После изменения параметров проверяйте pg_settings.source и pending_restart.
+
+  Полезные команды.
+  SELECT pid, application_name, wait_event_type, wait_event, query FROM pg_stat_activity WHERE wait_event_type = 'Lock'; — покажет ожидающие транзакции.
+  SELECT pg_blocking_pids(pid) FROM pg_stat_activity WHERE application_name LIKE 'walrus_deadlock_demo%'; — покажет взаимную блокировку между демо-сессиями.
+  SHOW deadlock_timeout; SELECT setting, source FROM pg_settings WHERE name = 'deadlock_timeout'; — покажет действующий таймаут и его источник.
+  ALTER SYSTEM RESET deadlock_timeout; SELECT pg_reload_conf(); — вернёт штатный таймаут обнаружения deadlock; для уже висящих сессий при необходимости используйте pg_terminate_backend.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      if [ -f /tmp/walrus_deadlock_demo.pid ]; then
+        pid=$(cat /tmp/walrus_deadlock_demo.pid)
+        kill -TERM -- -"$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        rm -f /tmp/walrus_deadlock_demo.pid
+      fi
+      rm -f /tmp/walrus_deadlock_demo.sh /tmp/walrus_deadlock_demo.log
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE application_name LIKE 'walrus_deadlock_demo%' AND pid <> pg_backend_pid();
+      DROP TABLE IF EXISTS walrus_deadlock_demo;
+      CREATE TABLE walrus_deadlock_demo (id integer PRIMARY KEY, value integer NOT NULL);
+      INSERT INTO walrus_deadlock_demo VALUES (1, 0), (2, 0);
+      SQL
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      ALTER SYSTEM SET deadlock_timeout = '10s';
+      SELECT pg_reload_conf();
+      SQL
+      sleep 1
+      cat >/tmp/walrus_deadlock_demo.sh <<'SH'
+      #!/bin/sh
+      while true; do
+        PGAPPNAME=walrus_deadlock_demo_a psql -X -q -U postgres -d postgres \
+          -c "BEGIN; UPDATE walrus_deadlock_demo SET value = value + 1 WHERE id = 1; SELECT pg_sleep(1); UPDATE walrus_deadlock_demo SET value = value + 1 WHERE id = 2; COMMIT;" \
+          >/dev/null 2>&1 &
+        PGAPPNAME=walrus_deadlock_demo_b psql -X -q -U postgres -d postgres \
+          -c "BEGIN; UPDATE walrus_deadlock_demo SET value = value + 1 WHERE id = 2; SELECT pg_sleep(1); UPDATE walrus_deadlock_demo SET value = value + 1 WHERE id = 1; COMMIT;" \
+          >/dev/null 2>&1 &
+        wait
+      done
+      SH
+      chmod 755 /tmp/walrus_deadlock_demo.sh
+      su postgres -c 'setsid sh /tmp/walrus_deadlock_demo.sh >/tmp/walrus_deadlock_demo.log 2>&1 & echo $! > /tmp/walrus_deadlock_demo.pid'
+      sleep 1
+
+detect:
+  # Два демо-процесса одновременно ждут Lock и замыкают цикл через
+  # pg_blocking_pids, причём запрос выполняется дольше 3 секунд. При штатном
+  # deadlock_timeout=1s цикл разрешается примерно за 1s и не попадает под порог.
+  - type: sql
+    target: primary
+    query: >-
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_stat_activity a
+        JOIN pg_stat_activity b
+          ON b.pid = ANY(pg_blocking_pids(a.pid))
+         AND a.pid = ANY(pg_blocking_pids(b.pid))
+        WHERE a.application_name LIKE 'walrus_deadlock_demo%'
+          AND b.application_name LIKE 'walrus_deadlock_demo%'
+          AND a.wait_event_type = 'Lock'
+          AND b.wait_event_type = 'Lock'
+          AND now() - a.query_start > interval '3 seconds'
+          AND now() - b.query_start > interval '3 seconds'
+      );
+    expect: "true"
+    poll_interval: 2s
+    timeout: 45s
+
+hints:
+  - "Посмотри pg_stat_activity и pg_blocking_pids: две сессии walrus_deadlock_demo_a и _b ждут Lock друг у друга, это взаимная блокировка."
+  - "PostgreSQL проверяет deadlock по таймауту deadlock_timeout, а не мгновенно. Сравни SHOW deadlock_timeout и source в pg_settings — здесь таймаут завышен."
+  - "Сбрось параметр: ALTER SYSTEM RESET deadlock_timeout; SELECT pg_reload_conf(); Уже попавшие в цикл сессии можно завершить через pg_terminate_backend, чтобы не ждать старый таймер."
+
+resolve:
+  # Останавливаем фоновый цикл и завершаем демо-сессии на всех узлах,
+  # сбрасываем параметр там, где он мог остаться.
+  - type: shell
+    target: walrus-pg1
+    cmd: |
+      if [ -f /tmp/walrus_deadlock_demo.pid ]; then
+        pid=$(cat /tmp/walrus_deadlock_demo.pid)
+        kill -TERM -- -"$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        rm -f /tmp/walrus_deadlock_demo.pid
+      fi
+      rm -f /tmp/walrus_deadlock_demo.sh /tmp/walrus_deadlock_demo.log
+      su postgres -c 'psql -X -q -d postgres' <<'SQL' || true
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE application_name LIKE 'walrus_deadlock_demo%' AND pid <> pg_backend_pid();
+      ALTER SYSTEM RESET deadlock_timeout;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg2
+    cmd: |
+      if [ -f /tmp/walrus_deadlock_demo.pid ]; then
+        pid=$(cat /tmp/walrus_deadlock_demo.pid)
+        kill -TERM -- -"$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        rm -f /tmp/walrus_deadlock_demo.pid
+      fi
+      rm -f /tmp/walrus_deadlock_demo.sh /tmp/walrus_deadlock_demo.log
+      su postgres -c 'psql -X -q -d postgres' <<'SQL' || true
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE application_name LIKE 'walrus_deadlock_demo%' AND pid <> pg_backend_pid();
+      ALTER SYSTEM RESET deadlock_timeout;
+      SELECT pg_reload_conf();
+      SQL
+  - type: shell
+    target: walrus-pg3
+    cmd: |
+      if [ -f /tmp/walrus_deadlock_demo.pid ]; then
+        pid=$(cat /tmp/walrus_deadlock_demo.pid)
+        kill -TERM -- -"$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
+        rm -f /tmp/walrus_deadlock_demo.pid
+      fi
+      rm -f /tmp/walrus_deadlock_demo.sh /tmp/walrus_deadlock_demo.log
+      su postgres -c 'psql -X -q -d postgres' <<'SQL' || true
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE application_name LIKE 'walrus_deadlock_demo%' AND pid <> pg_backend_pid();
+      ALTER SYSTEM RESET deadlock_timeout;
+      SELECT pg_reload_conf();
+      SQL
+  - type: sql
+    target: primary
+    query: "DROP TABLE IF EXISTS walrus_deadlock_demo;"

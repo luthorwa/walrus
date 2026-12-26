@@ -3,7 +3,7 @@
 id: 91
 grade: middle
 category: haproxy
-title: haproxy-timeout-server-too-low
+title: haproxy-drops-long-queries
 description: "Запросы длиннее секунды через HAProxy:5000 обрываются с server closed the connection unexpectedly, хотя прямой psql к primary выполняет тот же запрос."
 solution: |
   Почему возникает. В defaults HAProxy стоит timeout server 1s. Если PostgreSQL не успевает прислать данные за секунду, HAProxy закрывает серверную сессию. Для коротких запросов это незаметно, а pg_sleep(3) или тяжёлый отчёт получают обрыв на клиенте.

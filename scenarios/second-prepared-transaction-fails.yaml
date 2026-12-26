@@ -1,0 +1,141 @@
+# Walrus :: сценарий second-prepared-transaction-fails
+#
+# Инъекция: в DCS Patroni выставляется max_prepared_transactions=1, primary
+# перезапускается. Затем создаётся таблица walrus_ptx_demo и подготавливается
+# транзакция 'walrus_ptx_demo', занимающая единственный слот 2PC.
+# Симптом: следующая PREPARE TRANSACTION падает с
+# "maximum number of prepared transactions reached".
+# Лечение: завершить зависшую prepared-транзакцию, вернуть DCS-параметр 0.
+
+id: 102
+grade: senior
+category: ops-incident
+title: second-prepared-transaction-fails
+description: "Приложение пытается выполнить PREPARE TRANSACTION 'walrus_ptx_probe' после уже подготовленной транзакции 'walrus_ptx_demo' и получает ошибку maximum number of prepared transactions reached, хотя обе меняют одну небольшую таблицу walrus_ptx_demo."
+solution: |
+  Почему возникает. В DCS Patroni задан max_prepared_transactions = 1, поэтому в кластере может одновременно существовать только одна подготовленная (двухфазная) транзакция. Первая транзакция walrus_ptx_demo была подготовлена через PREPARE TRANSACTION и осталась незавершённой, заняв единственный слот. Любая следующая PREPARE TRANSACTION отклоняется с ошибкой maximum number of prepared transactions reached, пока слот не освободят или лимит не увеличат. Параметр передаётся Patroni через командную строку, поэтому ALTER SYSTEM действующее значение не меняет.
+
+  Как исправить. Найдите зависшие подготовленные транзакции: SELECT gid, prepared, owner, database FROM pg_prepared_xacts; проверьте лимит через SHOW max_prepared_transactions и SELECT setting, source, pending_restart FROM pg_settings WHERE name = 'max_prepared_transactions'. Если транзакция брошена, завершите её командой ROLLBACK PREPARED 'walrus_ptx_demo'; (или COMMIT PREPARED, если изменения нужно зафиксировать). Для возврата штатного значения стенда выполните patronictl edit-config walrus -p max_prepared_transactions=0 --force, дождитесь pending_restart = true и перезапустите primary через patronictl restart walrus --role primary --force. После этого новая PREPARE TRANSACTION должна проходить.
+
+  Как не допустить. Не оставляйте подготовленные транзакции без координатора и мониторьте pg_prepared_xacts и возраст prepared. Для распределённых транзакций используйте надёжный координатор с таймаутами, выставляйте max_prepared_transactions с запасом и меняйте его через DCS Patroni с проверкой pending_restart. Приложение должно уметь завершать или откатывать зависшие ветви транзакций.
+
+  Полезные команды.
+  SELECT gid, prepared, owner, database FROM pg_prepared_xacts; — перечислит незавершённые подготовленные транзакции и их возраст.
+  SHOW max_prepared_transactions; SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'max_prepared_transactions'; — покажет лимит, источник command line от Patroni и ожидание рестарта.
+  ROLLBACK PREPARED 'walrus_ptx_demo'; — освободит слот, откатив незавершённую транзакцию.
+  patronictl edit-config walrus -p max_prepared_transactions=0 --force && patronictl restart walrus --role primary --force — вернёт штатное значение DCS и применит его после pending_restart.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_prepared_transactions=1 --force
+      for i in $(seq 1 30); do
+        pending=$(psql -X -U postgres -d postgres -tAc \
+          "select pending_restart from pg_settings where name='max_prepared_transactions'" 2>/dev/null)
+        if [ "$pending" = "t" ]; then break; fi
+        sleep 1
+      done
+      patronictl restart walrus --role primary --force
+      for i in $(seq 1 60); do
+        inrec=$(psql -X -U postgres -d postgres -tAc \
+          "select pg_is_in_recovery()" 2>/dev/null)
+        if [ "$inrec" = "f" ]; then break; fi
+        sleep 1
+      done
+      for i in $(seq 1 30); do
+        current=$(psql -X -U postgres -d postgres -tAc \
+          "select current_setting('max_prepared_transactions')" 2>/dev/null)
+        if [ "$current" = "1" ]; then break; fi
+        sleep 1
+      done
+      su postgres -c 'psql -X -q -d postgres' <<'SQL' || true
+      ROLLBACK PREPARED 'walrus_ptx_demo';
+      DROP TABLE IF EXISTS walrus_ptx_demo;
+      SQL
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      CREATE TABLE walrus_ptx_demo (id integer, payload text NOT NULL);
+      SQL
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      BEGIN;
+      INSERT INTO walrus_ptx_demo VALUES (1, 'prepared by walrus');
+      PREPARE TRANSACTION 'walrus_ptx_demo';
+      SQL
+
+detect:
+  # Пытаемся подготовить вторую транзакцию. При исчерпании слотов получаем
+  # maximum number of prepared transactions reached; если попытка прошла,
+  # сразу откатываем пробную транзакцию.
+  - type: shell
+    target: primary
+    cmd: |
+      cat >/tmp/walrus_ptx_probe.sql <<'SQL'
+      BEGIN;
+      SELECT 1;
+      PREPARE TRANSACTION 'walrus_ptx_probe';
+      SQL
+      out=$(su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1 -f /tmp/walrus_ptx_probe.sql' 2>&1) || true
+      rm -f /tmp/walrus_ptx_probe.sql
+      if echo "$out" | grep -q 'maximum number of prepared transactions reached'; then
+        echo true
+      else
+        su postgres -c "psql -X -q -d postgres -c \"ROLLBACK PREPARED 'walrus_ptx_probe';\"" >/dev/null 2>&1 || true
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Ошибка maximum number of prepared transactions reached означает, что все слоты двухфазной фиксации заняты. Посмотри pg_prepared_xacts и SHOW max_prepared_transactions."
+  - "В pg_prepared_xacts висит незавершённая транзакция walrus_ptx_demo, а max_prepared_transactions задан в DCS Patroni равным 1 (source = command line)."
+  - "Освободи слот через ROLLBACK PREPARED 'walrus_ptx_demo'; для возврата штатного конфига стенда выполни patronictl edit-config walrus -p max_prepared_transactions=0 --force, дождись pending_restart=true и перезапусти primary."
+
+resolve:
+  # Сначала завершаем подготовленные транзакции, иначе рестарт с
+  # max_prepared_transactions=0 не сможет пройти/примениться.
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL' || true
+      ROLLBACK PREPARED 'walrus_ptx_demo';
+      ROLLBACK PREPARED 'walrus_ptx_probe';
+      DROP TABLE IF EXISTS walrus_ptx_demo;
+      SQL
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_prepared_transactions=0 --force
+      current=$(psql -X -U postgres -d postgres -tAc \
+        "select current_setting('max_prepared_transactions')" 2>/dev/null)
+      if [ "$current" != "0" ]; then
+        for i in $(seq 1 30); do
+          pending=$(psql -X -U postgres -d postgres -tAc \
+            "select pending_restart from pg_settings where name='max_prepared_transactions'" 2>/dev/null)
+          if [ "$pending" = "t" ]; then break; fi
+          sleep 1
+        done
+        patronictl restart walrus --role primary --force
+        for i in $(seq 1 60); do
+          inrec=$(psql -X -U postgres -d postgres -tAc \
+            "select pg_is_in_recovery()" 2>/dev/null)
+          if [ "$inrec" = "f" ]; then break; fi
+          sleep 1
+        done
+        for i in $(seq 1 30); do
+          current=$(psql -X -U postgres -d postgres -tAc \
+            "select current_setting('max_prepared_transactions')" 2>/dev/null)
+          if [ "$current" = "0" ]; then break; fi
+          sleep 1
+        done
+      fi
+      # Реплики могли успеть применить 1 через pending_restart; возвращаем
+      # их к штатным 0 и дожидаемся потоковой репликации.
+      patronictl restart walrus --role replica --force
+      for i in $(seq 1 60); do
+        streaming=$(psql -X -U postgres -d postgres -tAc \
+          "select count(*) from pg_stat_replication where state='streaming'" 2>/dev/null)
+        if [ "$streaming" = "2" ]; then break; fi
+        sleep 1
+      done

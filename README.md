@@ -15,7 +15,7 @@ Walrus — локальный тренажёр для PostgreSQL DBA. Он по�
 `hint` даёт подсказку, `done` проверяет результат, `giveup` показывает разбор
 и откатывает изменения.
 
-В комплекте 97 сценариев: SQL-ловушки, инциденты на кластере, PgBouncer,
+В комплекте 105 сценариев: SQL-ловушки, инциденты на кластере, PgBouncer,
 HAProxy и DCS/Patroni.
 
 ## Что нужно
@@ -342,7 +342,7 @@ make web                           # ./walrus-web
 | Категория | Значение `category` | ID | Кол-во | Что внутри |
 |---|---|---|---:|---|
 | SQL | `sql-correctness` | 1–67 | 67 | Ловушки в SQL, схеме, индексах, правах и статистике. `inject` создаёт объекты `walrus_*` на primary, `resolve` удаляет их. Кластер целиком не ломается |
-| OPS | `ops-incident` | 68–79 | 12 | Живые инциденты: репликация, блокировки, слоты, `max_connections`, роли и лимиты, синхронная репликация, wraparound |
+| OPS | `ops-incident` | 68–79, 98–105 | 20 | Живые инциденты: репликация, блокировки, слоты, `max_connections`, параметры PostgreSQL и архивация WAL, роли и лимиты, синхронная репликация, wraparound |
 | PgBouncer | `connection-pooling` | 80–87 | 8 | Пулы и лимиты PgBouncer: `client_idle_timeout`, `max_client_conn`, `max_db_connections`, исчерпание пула, `query_wait_timeout`, `server_idle_timeout`, session state, `auth_query` |
 | HAProxy | `haproxy` | 88–91 | 4 | Сломанный health-check primary, перепутанная маршрутизация `5000`/`5001`, слишком маленький `timeout server` |
 | DCS | `dcs` | 92–97 | 6 | etcd member/quorum, Patroni maintenance mode, недоступный REST API, неприменённый конфиг, лишний слот репликации |

@@ -1,0 +1,79 @@
+# Walrus :: сценарий idle-client-connection-terminated
+#
+# Инъекция: создаётся роль walrus_idle_app с роль-специфичным
+# idle_session_timeout = '2s' (ALTER ROLE ... SET).
+# Симптом: сессия роли после паузы получает
+# FATAL: terminating connection due to idle-session timeout.
+# Лечение: ALTER ROLE walrus_idle_app RESET idle_session_timeout.
+
+id: 99
+grade: middle
+category: ops-incident
+title: idle-client-connection-terminated
+description: "Клиент под ролью walrus_idle_app, подключённый к базе postgres, после 4 секунд простоя получает FATAL: terminating connection due to idle-session timeout и не может выполнить следующий SELECT. До паузы та же сессия выполняла запросы без ошибок, кластер доступен."
+solution: |
+  Почему возникает. Для роли walrus_idle_app через ALTER ROLE ... SET задан idle_session_timeout = 2s. Значение роли применяется к каждой новой сессии этой роли и имеет приоритет над общесистемным idle_session_timeout = 0. Если клиент не выполняет запрос дольше двух секунд, серверный процесс завершает соединение с FATAL, и приложение теряет сессию между операциями.
+
+  Как исправить. Найдите настройки роли: SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_idle_app'; или проверьте pg_db_role_setting. Сбросьте таймаут командой ALTER ROLE walrus_idle_app RESET idle_session_timeout; (либо установите нужное значение, например 0 или 30s). Новые сессии роли подхватят изменение сразу, рестарт не нужен. Проверьте, что соединение выдерживает паузу и выполняет следующий SELECT.
+
+  Как не допустить. Не выставляйте короткий idle_session_timeout роли или базе без согласования с пулом и приложением: пул может держать соединения простаивающими дольше лимита. Если таймаут нужен для защиты от забытых сессий, задавайте его на уровне базы данных или настройте keepalive/пул так, чтобы клиенты не простаивали сверх лимита, и мониторьте обрывы соединений в логах PostgreSQL.
+
+  Полезные команды.
+  SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_idle_app'; — покажет idle_session_timeout в настройках роли.
+  SELECT setdatabase, setrole, setconfig FROM pg_db_role_setting; — покажет все role/database-специфичные параметры.
+  ALTER ROLE walrus_idle_app RESET idle_session_timeout; — уберёт таймаут для роли; действует на новые сессии.
+  SHOW idle_session_timeout; — проверьте значение в новой сессии под нужной ролью.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE usename = 'walrus_idle_app' AND pid <> pg_backend_pid();
+      DROP ROLE IF EXISTS walrus_idle_app;
+      CREATE ROLE walrus_idle_app LOGIN PASSWORD 'walrus';
+      ALTER ROLE walrus_idle_app SET idle_session_timeout = '2s';
+      SQL
+
+detect:
+  # Детектор реально открывает сессию под ролью, делает паузу и проверяет,
+  # что следующая команда падает именно из-за idle-session timeout.
+  - type: shell
+    target: primary
+    cmd: |
+      out=$({ printf 'SELECT 1;\n'; sleep 4; printf 'SELECT 2;\n'; } | \
+        PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -U walrus_idle_app -d postgres 2>&1) || true
+      if echo "$out" | grep -q 'terminating connection due to idle-session timeout'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Ошибка возникает не при входе, а после паузы в уже открытой сессии. Проверь таймауты простоя: SHOW idle_session_timeout; и настройки роли SELECT rolconfig FROM pg_roles WHERE rolname = 'walrus_idle_app'."
+  - "У роли walrus_idle_app в rolconfig задан idle_session_timeout = 2s; общесистемное значение при этом 0. Ищи настройку в pg_roles/pg_db_role_setting."
+  - "Сбрось параметр роли: ALTER ROLE walrus_idle_app RESET idle_session_timeout; Новые подключения роли перестанут обрываться после двух секунд простоя."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |
+      su postgres -c 'psql -X -q -d postgres' <<'SQL'
+      SELECT pg_terminate_backend(pid)
+      FROM pg_stat_activity
+      WHERE usename = 'walrus_idle_app' AND pid <> pg_backend_pid();
+      DO $walrus$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_idle_app') THEN
+          EXECUTE 'ALTER ROLE walrus_idle_app RESET idle_session_timeout';
+        END IF;
+      END
+      $walrus$;
+      DROP ROLE IF EXISTS walrus_idle_app;
+      SQL

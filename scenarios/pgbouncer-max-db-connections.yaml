@@ -7,7 +7,7 @@
 id: 82
 grade: middle
 category: connection-pooling
-title: pgbouncer-max-db-connections
+title: pgbouncer-second-client-query-timeout
 description: "Второй клиент через PgBouncer на 6432 не получает соединение: после двух секунд ожидания приходит query_wait_timeout, хотя default_pool_size в конфиге равен 20."
 solution: |
   Почему возникает. default_pool_size задаёт размер пула на пару user/database, но max_db_connections ограничивает общее число серверных соединений к базе. Здесь max_db_connections = 1, поэтому после занятия единственного соединения остальные клиенты ждут в очереди и падают по query_wait_timeout, хотя формально пул рассчитан на 20.

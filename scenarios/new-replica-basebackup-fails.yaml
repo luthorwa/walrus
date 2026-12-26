@@ -1,0 +1,126 @@
+# Walrus :: сценарий new-replica-basebackup-fails
+#
+# Инъекция: в DCS Patroni снижается max_wal_senders до 3, primary
+# перезапускается. Две штатные реплики занимают два walsender-слота, а
+# pg_basebackup -X stream запрашивает ещё соединения и получает отказ.
+# Симптом: pg_basebackup падает с
+# "number of requested standby connections exceeds max_wal_senders (currently 3)".
+# Лечение: вернуть max_wal_senders=10 в DCS и перезапустить primary.
+
+id: 100
+grade: senior
+category: ops-incident
+title: new-replica-basebackup-fails
+description: "Создание новой реплики через pg_basebackup -X stream на primary сразу падает с ошибкой number of requested standby connections exceeds max_wal_senders (currently 3), хотя две существующие реплики продолжают стримить WAL без отставания."
+solution: |
+  Почему возникает. В конфигурации Patroni (DCS) выставлен max_wal_senders = 3. Две работающие реплики уже держат два walsender-соединения, а pg_basebackup -X stream запрашивает дополнительные слоты для копирования и потоковой передачи WAL. Сервер отклоняет подключение, потому что суммарное число запрошенных standby-соединений превышает лимит. Параметр передаётся Patroni в PostgreSQL через командную строку, поэтому ALTER SYSTEM его не меняет.
+
+  Как исправить. Проверьте текущее значение и его источник: SELECT setting, source, pending_restart FROM pg_settings WHERE name = 'max_wal_senders'; сопоставьте с числом потоковых реплик в pg_stat_replication и конфигурацией в patronictl show-config. Верните значение в DCS командой patronictl edit-config walrus -p max_wal_senders=10 --force, дождитесь pending_restart = true и перезапустите primary через patronictl restart walrus --role primary --force. После рестарта убедитесь, что current_setting('max_wal_senders') равен 10 и pg_basebackup снова проходит.
+
+  Как не допустить. Рассчитывайте max_wal_senders с запасом: число реплик плюс слоты для pg_basebackup, резервного копирования и временно отключённых реплик. Меняйте параметр через DCS и фиксируйте в ревью, проверяйте patronictl show-config и pending_restart после правок, а также мониторьте ошибки подключения walsender в логах PostgreSQL.
+
+  Полезные команды.
+  SHOW max_wal_senders; SELECT count(*) FROM pg_stat_replication; — покажет лимит и число уже занятых walsender-слотов.
+  SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'max_wal_senders'; — покажет источник command line от Patroni и ожидание рестарта.
+  patronictl show-config — покажет значение max_wal_senders в DCS Patroni.
+  patronictl edit-config walrus -p max_wal_senders=10 --force && patronictl restart walrus --role primary --force — вернёт лимит и применит его рестартом primary.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_wal_senders=3 --force
+      for i in $(seq 1 30); do
+        pending=$(psql -X -U postgres -d postgres -tAc \
+          "select pending_restart from pg_settings where name='max_wal_senders'" 2>/dev/null)
+        if [ "$pending" = "t" ]; then break; fi
+        sleep 1
+      done
+      patronictl restart walrus --role primary --force
+      for i in $(seq 1 60); do
+        inrec=$(psql -X -U postgres -d postgres -tAc \
+          "select pg_is_in_recovery()" 2>/dev/null)
+        if [ "$inrec" = "f" ]; then break; fi
+        sleep 1
+      done
+      for i in $(seq 1 30); do
+        current=$(psql -X -U postgres -d postgres -tAc \
+          "select current_setting('max_wal_senders')" 2>/dev/null)
+        if [ "$current" = "3" ]; then break; fi
+        sleep 1
+      done
+      # Детектор проверяет реальный pg_basebackup; ему нужны обе штатные
+      # реплики в состоянии streaming, иначе свободных слотов хватит.
+      for i in $(seq 1 60); do
+        streaming=$(psql -X -U postgres -d postgres -tAc \
+          "select count(*) from pg_stat_replication where state='streaming'" 2>/dev/null)
+        if [ "$streaming" = "2" ]; then break; fi
+        sleep 1
+      done
+      sleep 2
+
+detect:
+  # Реальная попытка pg_basebackup: при нехватке walsender-слотов она падает
+  # до копирования файлов; после исправления параметра проходит и возвращает
+  # false. Временный каталог всегда удаляется.
+  - type: shell
+    target: primary
+    cmd: |
+      probe=/tmp/walrus_walsender_probe
+      su postgres -c "rm -rf $probe"
+      out=$(su postgres -c \
+        "PGPASSWORD=walrus /usr/lib/postgresql/16/bin/pg_basebackup -w -h 127.0.0.1 -U replicator -D $probe -X stream" \
+        2>&1) || true
+      su postgres -c "rm -rf $probe"
+      if echo "$out" | grep -q 'max_wal_senders'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 5s
+    timeout: 60s
+
+hints:
+  - "pg_basebackup -X stream не стартует из-за нехватки walsender-слотов: сравни SHOW max_wal_senders с числом строк в pg_stat_replication."
+  - "max_wal_senders приходит из командной строки Patroni (source = command line), поэтому ALTER SYSTEM не изменит действующее значение. Смотри patronictl show-config и pending_restart."
+  - "Верни значение в DCS: patronictl edit-config walrus -p max_wal_senders=10 --force, дождись pending_restart=true и перезапусти primary через patronictl restart walrus --role primary --force."
+
+resolve:
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_wal_senders=10 --force
+      current=$(psql -X -U postgres -d postgres -tAc \
+        "select current_setting('max_wal_senders')" 2>/dev/null)
+      if [ "$current" != "10" ]; then
+        for i in $(seq 1 30); do
+          pending=$(psql -X -U postgres -d postgres -tAc \
+            "select pending_restart from pg_settings where name='max_wal_senders'" 2>/dev/null)
+          if [ "$pending" = "t" ]; then break; fi
+          sleep 1
+        done
+        patronictl restart walrus --role primary --force
+        for i in $(seq 1 60); do
+          inrec=$(psql -X -U postgres -d postgres -tAc \
+            "select pg_is_in_recovery()" 2>/dev/null)
+          if [ "$inrec" = "f" ]; then break; fi
+          sleep 1
+        done
+        for i in $(seq 1 30); do
+          current=$(psql -X -U postgres -d postgres -tAc \
+            "select current_setting('max_wal_senders')" 2>/dev/null)
+          if [ "$current" = "10" ]; then break; fi
+          sleep 1
+        done
+      fi
+      # Реплики могли увидеть 3 в DCS и получить pending_restart; возвращаем
+      # им штатные 10 и дожидаемся потоковой репликации.
+      patronictl restart walrus --role replica --force
+      for i in $(seq 1 60); do
+        streaming=$(psql -X -U postgres -d postgres -tAc \
+          "select count(*) from pg_stat_replication where state='streaming'" 2>/dev/null)
+        if [ "$streaming" = "2" ]; then break; fi
+        sleep 1
+      done

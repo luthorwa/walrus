@@ -1,0 +1,120 @@
+# Walrus :: сценарий many-locks-out-of-shared-memory
+#
+# Инъекция: в DCS Patroni снижается max_locks_per_transaction до 32,
+# primary перезапускается. Создаётся функция walrus_param_locks.lock_fails(),
+# которая в одной транзакции берёт 8000 advisory-блокировок: при 32 слота
+# таблицы блокировок не хватает, при штатных 64 — хватает.
+# Симптом: out of shared memory / increase max_locks_per_transaction.
+# Лечение: вернуть max_locks_per_transaction=64 в DCS и перезапустить узлы.
+
+id: 104
+grade: senior
+category: ops-incident
+title: many-locks-out-of-shared-memory
+description: "Транзакция, которая подряд захватывает 8000 advisory-блокировок в walrus_param_locks.lock_fails(), падает с ошибкой out of shared memory, хотя в системе достаточно свободной памяти и обычные транзакции с небольшим числом блокировок работают."
+solution: |
+  Почему возникает. В DCS Patroni снижен max_locks_per_transaction до 32. Размер общей таблицы блокировок PostgreSQL рассчитывается от max_locks_per_transaction и числа соединений, поэтому одна транзакция может одновременно удерживать ограниченное число блокировок объектов. Захват 8000 advisory-блокировок исчерпывает таблицу и завершается ошибкой out of shared memory с подсказкой увеличить max_locks_per_transaction. Параметр передаётся через командную строку Patroni, поэтому изменение требует DCS и рестарта, а не ALTER SYSTEM.
+
+  Как исправить. Сверьте лимит и источник: SHOW max_locks_per_transaction; SELECT setting, source, pending_restart FROM pg_settings WHERE name = 'max_locks_per_transaction'; и patronictl show-config. Верните значение в DCS командой patronictl edit-config walrus -p max_locks_per_transaction=64 --force, дождитесь pending_restart = true и перезапустите узлы: сначала primary через patronictl restart walrus --role primary --force, затем реплики через patronictl restart walrus --role replica --force. После рестарта проверьте current_setting('max_locks_per_transaction') = 64 на узлах и что функция walrus_param_locks.lock_fails() возвращает false.
+
+  Как не допустить. Размер таблицы блокировок рассчитывайте под максимальное число одновременных соединений и worst-case транзакции: массовые DDL, партиционирование и блокировка тысяч объектов в одной транзакции легко упираются в лимит. Не снижайте max_locks_per_transaction без пересчёта, разбивайте тяжёлые операции на батчи и мониторьте ошибки out of shared memory в логах PostgreSQL. Меняйте параметр через DCS с проверкой pending_restart и рестартом всех узлов.
+
+  Полезные команды.
+  SHOW max_locks_per_transaction; SHOW max_connections; — покажут лимит блокировок на транзакцию и число соединений, от которых зависит размер таблицы блокировок.
+  SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'max_locks_per_transaction'; — покажет действующее значение, источник command line и ожидание рестарта.
+  patronictl edit-config walrus -p max_locks_per_transaction=64 --force — вернёт штатное значение в DCS Patroni.
+  patronictl restart walrus --role primary --force && patronictl restart walrus --role replica --force — применит параметр на всех узлах после pending_restart.
+
+inject:
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_locks_per_transaction=32 --force
+      for i in $(seq 1 30); do
+        pending=$(psql -X -U postgres -d postgres -tAc \
+          "select pending_restart from pg_settings where name='max_locks_per_transaction'" 2>/dev/null)
+        if [ "$pending" = "t" ]; then break; fi
+        sleep 1
+      done
+      patronictl restart walrus --role primary --force
+      for i in $(seq 1 60); do
+        inrec=$(psql -X -U postgres -d postgres -tAc \
+          "select pg_is_in_recovery()" 2>/dev/null)
+        if [ "$inrec" = "f" ]; then break; fi
+        sleep 1
+      done
+      for i in $(seq 1 30); do
+        current=$(psql -X -U postgres -d postgres -tAc \
+          "select current_setting('max_locks_per_transaction')" 2>/dev/null)
+        if [ "$current" = "32" ]; then break; fi
+        sleep 1
+      done
+      su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+      DROP SCHEMA IF EXISTS walrus_param_locks CASCADE;
+      CREATE SCHEMA walrus_param_locks;
+      CREATE FUNCTION walrus_param_locks.lock_fails() RETURNS boolean
+      LANGUAGE plpgsql AS $f$
+      BEGIN
+        PERFORM pg_advisory_xact_lock(g) FROM generate_series(1, 8000) AS g;
+        RETURN false;
+      EXCEPTION WHEN out_of_memory THEN
+        RETURN true;
+      END
+      $f$;
+      SQL
+
+detect:
+  # Функция реально захватывает 8000 advisory-блокировок в одной транзакции
+  # и ловит out of shared memory; при 64 блокировок хватает, и она вернёт false.
+  - type: sql
+    target: primary
+    query: SELECT walrus_param_locks.lock_fails();
+    expect: "true"
+    poll_interval: 2s
+    timeout: 30s
+
+hints:
+  - "Ошибка out of shared memory с подсказкой про max_locks_per_transaction означает нехватку таблицы блокировок, а не обычной памяти. Посмотри SHOW max_locks_per_transaction и pg_settings."
+  - "max_locks_per_transaction задан в DCS Patroni равным 32 (source = command line); при 32 функция захватывает 8000 блокировок и падает, при штатных 64 — проходит."
+  - "Верни значение в DCS: patronictl edit-config walrus -p max_locks_per_transaction=64 --force, дождись pending_restart=true и перезапусти primary и реплики через patronictl restart."
+
+resolve:
+  - type: sql
+    target: primary
+    query: "DROP SCHEMA IF EXISTS walrus_param_locks CASCADE;"
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -p max_locks_per_transaction=64 --force
+      current=$(psql -X -U postgres -d postgres -tAc \
+        "select current_setting('max_locks_per_transaction')" 2>/dev/null)
+      if [ "$current" != "64" ]; then
+        for i in $(seq 1 30); do
+          pending=$(psql -X -U postgres -d postgres -tAc \
+            "select pending_restart from pg_settings where name='max_locks_per_transaction'" 2>/dev/null)
+          if [ "$pending" = "t" ]; then break; fi
+          sleep 1
+        done
+        patronictl restart walrus --role primary --force
+        for i in $(seq 1 60); do
+          inrec=$(psql -X -U postgres -d postgres -tAc \
+            "select pg_is_in_recovery()" 2>/dev/null)
+          if [ "$inrec" = "f" ]; then break; fi
+          sleep 1
+        done
+        for i in $(seq 1 30); do
+          current=$(psql -X -U postgres -d postgres -tAc \
+            "select current_setting('max_locks_per_transaction')" 2>/dev/null)
+          if [ "$current" = "64" ]; then break; fi
+          sleep 1
+        done
+      fi
+      # Реплики могли успеть увидеть 32 в DCS и получить pending_restart;
+      # перезапускаем их, чтобы все узлы вернулись к штатным 64.
+      patronictl restart walrus --role replica --force
+      for i in $(seq 1 60); do
+        streaming=$(psql -X -U postgres -d postgres -tAc \
+          "select count(*) from pg_stat_replication where state='streaming'" 2>/dev/null)
+        if [ "$streaming" = "2" ]; then break; fi
+        sleep 1
+      done

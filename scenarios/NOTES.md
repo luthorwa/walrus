@@ -260,8 +260,8 @@ pooling не нужен. Сценарии, которые полагаются �
 | 66 | `pgbouncer-pool-exhausted` | `default_pool_size=2`, `reserve_pool_size=0`, 4 долгих клиента |
 | 67 | `pgbouncer-max-client-conn-reached` | `max_client_conn=5`, все слоты занимаются по одному |
 | 68 | `pgbouncer-session-state-lost` | `SET` без `LOCAL` в transaction pooling + конкурирующий клиент |
-| 69 | `pgbouncer-auth-query-broken` | `auth_query` на несуществующую функцию |
-| 70 | `pgbouncer-server-idle-timeout-drops-connection` | `server_idle_timeout=2` и `TEMP TABLE` между транзакциями |
+| 69 | `pgbouncer-login-fails-config-error` | `auth_query` на несуществующую функцию |
+| 70 | `temp-table-lost-after-idle-pause` | `server_idle_timeout=2` и `TEMP TABLE` между транзакциями |
 
 > **id 67: заполнять слоты по одному.** Если запустить всех клиентов залпом,
 > PgBouncer успевает отклонить часть подключений, пока остальные ещё
@@ -364,3 +364,47 @@ runbook и не вредит идемпотентному повтору.
 Без второго условия `pg_drop_replication_slot()` давал бы ложный `done` в
 паузе до пересоздания слота. Проверка `patronictl show-config` идёт shell-шагом
 на primary: `type: sql` не умеет читать DCS Patroni.
+
+## 8. Параметрические OPS-сценарии (id 98–105)
+
+Восемь сценариев вокруг параметров PostgreSQL. Параметры, которые Patroni
+передаёт через command line (`max_wal_senders`, `max_prepared_transactions`,
+`max_locks_per_transaction`), меняются только через DCS и `pending_restart`;
+после отката DCS реплики могли успеть получить `pending_restart` со старым
+значением, поэтому resolve перезапускает и реплики (`patronictl restart walrus
+--role replica --force`), затем ждёт двух `streaming`-подключений. Параметры
+из `postgresql.conf`/`postgresql.auto.conf` меняются через `ALTER SYSTEM` и
+`pg_reload_conf()`, кроме `archive_mode`, которому нужен рестарт postmaster.
+`ALTER SYSTEM` на каждом узле свой, поэтому resolve сбрасывает параметр явно на
+`walrus-pg1`, `walrus-pg2` и `walrus-pg3`, а не только на текущем primary.
+
+| id | title | параметр/приём | проверено на стенде |
+|---|---|---|---|
+| 98 | `report-sort-temporary-file-error` | `temp_file_limit='64kB'` | 8000 строк `repeat(md5,60)` при `work_mem=8MB` уходят во временные файлы и падают с `temporary file size exceeds temp_file_limit`; 4000 строк не падали. PL/pgSQL-функция ловит `configuration_limit_exceeded` и возвращает `true` |
+| 99 | `idle-client-connection-terminated` | `ALTER ROLE ... SET idle_session_timeout='2s'` | `psql` под ролью после `sleep 4` получает `FATAL: terminating connection due to idle-session timeout`; после `ALTER ROLE ... RESET` новые сессии работают сразу, рестарт не нужен |
+| 100 | `new-replica-basebackup-fails` | DCS `max_wal_senders=3` | Две реплики держат два walsender'а; `pg_basebackup -X stream` от `replicator` падает с `number of requested standby connections exceeds max_wal_senders (currently 3)`. Patroni принимает минимум 3 |
+| 101 | `wal-archive-stays-empty` | `archive_mode=on`, `archive_command='/bin/true'` | Архиватор считает WAL успешным (`archived_count` растёт, `last_archived_wal` заполнен, `failed_count=0`), `.ready` исчезает, но файла в `/var/lib/postgresql/wal_archive` нет. `archive_mode` требует рестарта; при `/bin/false` росли бы `failed_count` и `.ready` оставался |
+| 102 | `second-prepared-transaction-fails` | DCS `max_prepared_transactions=1` | Подготовленная `walrus_ptx_demo` занимает единственный слот; следующая `PREPARE TRANSACTION` падает с `maximum number of prepared transactions reached`. Завершать prepared нужно до рестарта с `max_prepared_transactions=0` |
+| 103 | `two-transactions-stuck-in-lock-cycle` | `deadlock_timeout='10s'` | Две фоновые psql-сессии обновляют строки 1 и 2 в разном порядке с `pg_sleep(1)` и входят в настоящий deadlock. Детектор ищет взаимный цикл через `pg_blocking_pids` и `wait_event_type='Lock'` с длительностью больше 3s, иначе штатный `deadlock_timeout=1s` успевает разрешить цикл до срабатывания |
+| 104 | `many-locks-out-of-shared-memory` | DCS `max_locks_per_transaction=32` | При 32 слотах транзакция с 8000 advisory xact-блокировками падает с `out of shared memory`; порог между 6500 (ok) и 7000 (fail), при штатных 64 функция проходит. Patroni принимает минимум 32 |
+| 105 | `tenant-report-seqscan` | `random_page_cost=100` | На таблице 50000 строк с индексом по `tenant_id` план `tenant_id=42` становится `Seq Scan`; после сброса возвращается `Bitmap Heap Scan` + `Bitmap Index Scan` (не простой `Index Scan`). Детектор проверяет верхний `Node Type` через `EXPLAIN (FORMAT JSON)` |
+
+Полезные наблюдения по инструментам:
+
+- `python`/`jq` для JSON-плана не нужны: helper-функция PL/pgSQL выполняет
+  `EXPLAIN (FORMAT JSON) ... INTO p` и возвращает `p->0->'Plan'->>'Node Type'`.
+- Для `temp_file_limit` ошибка имеет SQLSTATE `configuration_limit_exceeded`,
+  её удобно ловить в PL/pgSQL, не парся текст ошибки.
+- `pg_basebackup` внутри контейнера лежит в
+  `/usr/lib/postgresql/16/bin/pg_basebackup`; для `replicator` нужен
+  `PGPASSWORD=walrus` и `-w -h 127.0.0.1`.
+- `archive_mode=on` и `archive_command` сбрасываются в `resolve` на всех трёх
+  узлах; после снятия `archive_mode` нужен рестарт primary, чтобы он стал
+  `off`, а файлы `.ready` и каталог архива чистятся вручную.
+- Для `pg_reload_conf()` после `ALTER SYSTEM SET` изменение
+  `deadlock_timeout`/`random_page_cost`/`temp_file_limit` видно сразу, но
+  `archive_mode` и параметры Patroni из командной строки требуют рестарта.
+- `patronictl restart walrus --role primary --force` может переключить лидера;
+  поэтому зависимые действия (создание таблиц/функций, ожидание значения
+  параметра, `pg_basebackup`) выполняются в том же shell-шаге после ожидания
+  `pg_is_in_recovery() = false` и нужного значения `current_setting(...)`.
