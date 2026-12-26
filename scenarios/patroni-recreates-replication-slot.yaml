@@ -1,0 +1,104 @@
+# Walrus :: сценарий patroni-recreates-replication-slot
+#
+# Инъекция: в DCS Patroni добавляется постоянный физический слот
+# slots.extra_replication_slot.type=physical. Patroni создаёт его на primary
+# и будет поддерживать в каждом HA-цикле.
+# Симптом: слот есть в pg_replication_slots, не активен и удерживает WAL.
+# SELECT pg_drop_replication_slot('extra_replication_slot') удаляет его, но
+# Patroni видит, что слот объявлен в DCS, и создаёт его снова через loop_wait.
+# Лечение: убрать слот из конфигурации Patroni и применить изменение reload'ом.
+#
+# Детектор проверяет оба признака: слот в PostgreSQL и его описание в DCS.
+# Так обычный pg_drop_replication_slot() не может ложно закрыть сценарий в
+# паузе между удалением слота и его пересозданием Patroni.
+
+id: 97
+grade: middle
+category: dcs
+title: patroni-recreates-replication-slot
+description: "На primary в pg_replication_slots есть неактивный физический слот extra_replication_slot: реплики его не используют, но он удерживает WAL после restart_lsn. SELECT pg_drop_replication_slot('extra_replication_slot') удаляет слот на несколько секунд, после чего он появляется снова."
+solution: |
+  Почему возникает. Слот extra_replication_slot объявлен постоянным в конфигурации Patroni (секция slots в DCS). На каждом HA-цикле Patroni сверяет pg_replication_slots с этим описанием: отсутствующий физический слот создаётся заново, а лишний — удаляется. Команда SELECT pg_drop_replication_slot('extra_replication_slot'); убирает только объект в PostgreSQL, но описание в DCS остаётся, поэтому Patroni возвращает слот через loop_wait (около 10 секунд). Пока слот неактивен, он удерживает WAL начиная с restart_lsn.
+
+  Как исправить. Проверьте pg_replication_slots и patronictl show-config: слот неактивен, а в секции slots есть extra_replication_slot. Удалите описание из DCS командой patronictl edit-config walrus -s slots.extra_replication_slot=null --force, затем примените изменение на primary через patronictl reload walrus --role primary --force. Убедитесь, что слот исчез из pg_replication_slots и больше не упоминается в patronictl show-config. Если удалить только слот SQL-командой или не применить изменение конфигурации, Patroni снова его создаст.
+
+  Как не допустить. Постоянные слоты добавляйте только осознанно через конфигурацию Patroni и фиксируйте, какому потребителю они нужны. Удаляйте такие слоты через Patroni, а не через pg_drop_replication_slot(), и после изменений проверяйте patronictl show-config, patronictl list и pg_replication_slots. Мониторьте неактивные слоты и размер pg_wal: забытый постоянный слот удерживает WAL и может заполнить диск.
+
+  Полезные команды.
+  SELECT slot_name, slot_type, active, restart_lsn FROM pg_replication_slots; — покажет лишний физический слот и его restart_lsn.
+  patronictl show-config — покажет секцию slots, из-за которой Patroni воссоздаёт слот.
+  SELECT pg_drop_replication_slot('extra_replication_slot'); — удаляет только текущий объект в PostgreSQL; если слот описан в DCS, Patroni создаст его снова.
+  patronictl edit-config walrus -s slots.extra_replication_slot=null --force && patronictl reload walrus --role primary --force — уберёт постоянный слот из DCS и применит изменение на primary; затем проверьте pg_replication_slots и patronictl show-config.
+
+inject:
+  # Идемпотентно: повторный edit-config с тем же значением отвечает "Not changed",
+  # а цикл дожидается, пока Patroni создаст слот после прошлого запуска.
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -s slots.extra_replication_slot.type=physical --force
+      i=0
+      while [ "$i" -lt 20 ]; do
+        n=$(psql -X -U postgres -d postgres -Atc "SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'extra_replication_slot';" 2>/dev/null || echo 0)
+        if [ "$n" != "0" ]; then
+          echo 'extra_replication_slot created by Patroni'
+          exit 0
+        fi
+        i=$((i + 1))
+        sleep 1
+      done
+      echo 'extra_replication_slot was not created'
+      exit 0
+
+detect:
+  # Слот есть в PostgreSQL.
+  - type: sql
+    target: primary
+    query: >-
+      SELECT count(*)
+      FROM pg_replication_slots
+      WHERE slot_name = 'extra_replication_slot'
+    expect_not: "0"
+    poll_interval: 2s
+    timeout: 60s
+  # Или слот всё ещё объявлен постоянным в DCS. Это не даёт закрыть сценарий
+  # сразу после pg_drop_replication_slot(), пока Patroni не успел пересоздать слот.
+  - type: shell
+    target: primary
+    cmd: |
+      if patronictl show-config 2>/dev/null \
+        | grep -Eq '^[[:space:]]+extra_replication_slot:[[:space:]]*$'; then
+        echo true
+      else
+        echo false
+      fi
+      exit 0
+    expect: "true"
+    poll_interval: 2s
+    timeout: 60s
+
+hints:
+  - "Посмотри pg_replication_slots на primary и patronictl show-config: слот extra_replication_slot неактивен, но в DCS Patroni для него есть постоянное описание."
+  - "Один SELECT pg_drop_replication_slot('extra_replication_slot') не поможет: Patroni синхронизирует постоянные слоты из DCS и создаёт его снова через loop_wait (около 10 секунд)."
+  - "Убери слот из конфигурации Patroni: patronictl edit-config walrus -s slots.extra_replication_slot=null --force, затем patronictl reload walrus --role primary --force. Проверь, что его нет и в pg_replication_slots, и в patronictl show-config."
+
+resolve:
+  # Идемпотентно: если описание уже удалено, edit-config ответит "Not changed".
+  - type: shell
+    target: primary
+    cmd: |
+      patronictl edit-config walrus -s slots.extra_replication_slot=null --force || true
+      patronictl reload walrus --role primary --force || true
+      i=0
+      while [ "$i" -lt 20 ]; do
+        dcs=$(patronictl show-config 2>/dev/null | grep -Ec '^[[:space:]]+extra_replication_slot:[[:space:]]*$' || true)
+        slot=$(psql -X -U postgres -d postgres -Atc "SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'extra_replication_slot';" 2>/dev/null || echo 1)
+        if [ "$dcs" = "0" ] && [ "$slot" = "0" ]; then
+          echo 'extra_replication_slot removed'
+          exit 0
+        fi
+        i=$((i + 1))
+        sleep 1
+      done
+      echo 'extra_replication_slot still present'
+      exit 0

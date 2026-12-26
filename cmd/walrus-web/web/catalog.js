@@ -105,6 +105,23 @@
     };
   }
 
+  // Порядок групп: известные категории из CATEGORY_ORDER, затем неизвестные
+  // по алфавиту, в конце — сценарии без категории.
+  function categoryRank(cat) {
+    const idx = CATEGORY_ORDER.indexOf(cat);
+    if (idx >= 0) return idx;
+    return cat ? CATEGORY_ORDER.length : CATEGORY_ORDER.length + 1;
+  }
+
+  function compareScenarios(a, b) {
+    const rank = categoryRank(a.category) - categoryRank(b.category);
+    if (rank !== 0) return rank;
+    const ca = a.category || "";
+    const cb = b.category || "";
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    return a.id - b.id;
+  }
+
   function setConn(online) {
     el.connStatus.classList.toggle("offline", !online);
     el.connStatus.innerHTML =
@@ -224,7 +241,7 @@
       el.grid.innerHTML = '<div class="empty-state">Ничего не найдено. Измените запрос или категорию.</div>';
       return;
     }
-    const items = state.items.slice().sort((a, b) => a.id - b.id);
+    const items = state.items.slice().sort(compareScenarios);
     el.grid.innerHTML = items
       .map((sc) => {
         const meta = categoryMeta(sc.category);

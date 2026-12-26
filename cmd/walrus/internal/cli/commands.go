@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -23,9 +24,46 @@ import (
 )
 
 const (
-	listHeader   = "ID\tTITLE\tDESCRIPTION\tBEST"
+	listHeader   = "ID\tTITLE\tCATEGORY\tDESCRIPTION\tBEST"
 	bestTimeDash = "-"
 )
+
+// categoryOrder задаёт порядок групп в выводе. Должен совпадать с
+// CATEGORY_ORDER в cmd/walrus-web/web/app.js и catalog.js.
+var categoryOrder = []string{
+	"sql-correctness",
+	"ops-incident",
+	"connection-pooling",
+	"haproxy",
+	"dcs",
+}
+
+func categoryRank(category string) int {
+	if category == "" {
+		return len(categoryOrder) + 1
+	}
+	for i, c := range categoryOrder {
+		if c == category {
+			return i
+		}
+	}
+	return len(categoryOrder)
+}
+
+// sortScenariosByCategory группирует сценарии по категориям, внутри группы
+// оставляя порядок по ID. ID не меняются: это стабильный адрес сценария.
+func sortScenariosByCategory(scs []*scenario.Scenario) {
+	sort.SliceStable(scs, func(i, j int) bool {
+		ri, rj := categoryRank(scs[i].Category), categoryRank(scs[j].Category)
+		if ri != rj {
+			return ri < rj
+		}
+		if scs[i].Category != scs[j].Category {
+			return scs[i].Category < scs[j].Category
+		}
+		return scs[i].ID < scs[j].ID
+	})
+}
 
 type rootOptions struct {
 	scenariosDir string
@@ -130,6 +168,7 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			sortScenariosByCategory(scs)
 			st, err := store.Open(opts.stateDB)
 			if err != nil {
 				return err
@@ -147,7 +186,11 @@ func newListCommand(opts *rootOptions) *cobra.Command {
 				case err != nil:
 					return err
 				}
-				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", sc.ID, sc.Title, sc.Description, best)
+				category := sc.Category
+				if category == "" {
+					category = bestTimeDash
+				}
+				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", sc.ID, sc.Title, category, sc.Description, best)
 			}
 			return tw.Flush()
 		},

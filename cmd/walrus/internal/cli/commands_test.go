@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/luthorwa/walrus/internal/scenario"
 )
 
 func TestList_HeaderAndColumns(t *testing.T) {
@@ -40,7 +42,7 @@ detect:
 	}
 
 	fields := strings.Fields(buf.String())
-	wantHeader := []string{"ID", "TITLE", "DESCRIPTION", "BEST"}
+	wantHeader := []string{"ID", "TITLE", "CATEGORY", "DESCRIPTION", "BEST"}
 	if len(fields) < len(wantHeader)+3 {
 		t.Fatalf("слишком короткий вывод: %q", buf.String())
 	}
@@ -50,14 +52,39 @@ detect:
 		}
 	}
 	row := fields[len(wantHeader):]
-	if row[0] != "7" || row[1] != "replication-lag" {
-		t.Fatalf("строка = %v, ожидались id 7 и title replication-lag", row)
+	if row[0] != "7" || row[1] != "replication-lag" || row[2] != "-" {
+		t.Fatalf("строка = %v, ожидались id 7, title replication-lag и категория -", row)
 	}
 	if row[len(row)-1] != "-" {
 		t.Fatalf("BEST = %q, ожидался прочерк", row[len(row)-1])
 	}
 	if !strings.Contains(buf.String(), "Репликация отстаёт") {
 		t.Fatalf("в выводе нет description: %q", buf.String())
+	}
+}
+
+func TestSortScenariosByCategory(t *testing.T) {
+	scs := []*scenario.Scenario{
+		{ID: 5, Category: "ops-incident"},
+		{ID: 9, Category: "sql-correctness"},
+		{ID: 3, Category: "sql-correctness"},
+		{ID: 1, Category: "dcs"},
+		{ID: 4, Category: "zzz"},
+		{ID: 2, Category: ""},
+		{ID: 6, Category: "haproxy"},
+		{ID: 8, Category: "aaa"},
+	}
+	sortScenariosByCategory(scs)
+
+	want := []int{3, 9, 5, 6, 1, 8, 4, 2}
+	got := make([]int, len(scs))
+	for i, sc := range scs {
+		got[i] = sc.ID
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("порядок ID = %v, ожидался %v", got, want)
+		}
 	}
 }
 

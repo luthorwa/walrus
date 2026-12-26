@@ -342,3 +342,25 @@ NOTHING` избавляет от разбора кодов `SQLITE_CONSTRAINT` �
 `ErrSessionAlreadyActive`) и превентивная проверка `GetActiveSession` сведены
 в один цикл в `runScenario`: пользователь видит тот же выбор
 `continue`/`reset`/`giveup`, а не сырую ошибку SQLite.
+
+## 7. patroni-recreates-replication-slot: постоянные слоты в DCS
+
+Проверено на Patroni 3.3.2: слот, добавленный через
+`patronictl edit-config walrus -s slots.extra_replication_slot.type=physical --force`,
+создаётся на primary в течение цикла Patroni. После
+`SELECT pg_drop_replication_slot('extra_replication_slot')` слот исчезает, но
+Patroni возвращает его примерно через `loop_wait` (10 секунд), потому что
+описание остаётся в DCS. Это и есть ловушка сценария.
+
+Удаление через `patronictl edit-config walrus -s slots.extra_replication_slot=null --force`
+убирает описание из DCS, после чего Patroni удаляет слот как неизвестный.
+`patronictl reload walrus --role primary --force` применён в resolve сразу
+после edit-config, чтобы не ждать очередного HA-цикла; на живом стенде
+DCS-watch обычно будит Patroni и без reload, но reload входит в правильный
+runbook и не вредит идемпотентному повтору.
+
+Детектор намеренно состоит из двух условий (OR): слот есть в
+`pg_replication_slots` **или** его имя всё ещё есть в `patronictl show-config`.
+Без второго условия `pg_drop_replication_slot()` давал бы ложный `done` в
+паузе до пересоздания слота. Проверка `patronictl show-config` идёт shell-шагом
+на primary: `type: sql` не умеет читать DCS Patroni.

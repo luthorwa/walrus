@@ -394,9 +394,25 @@
       .join("");
   }
 
-  // Список сценариев идёт по стабильному id, а не по алфавиту.
+  // Сценарии идут группами по категориям (CATEGORY_ORDER, как в catalog.js и
+  // CLI), внутри группы — по стабильному id, а не по алфавиту.
+  function categoryRank(cat) {
+    const idx = CATEGORY_ORDER.indexOf(cat);
+    if (idx >= 0) return idx;
+    return cat ? CATEGORY_ORDER.length : CATEGORY_ORDER.length + 1;
+  }
+
+  function compareScenarios(a, b) {
+    const rank = categoryRank(a.category) - categoryRank(b.category);
+    if (rank !== 0) return rank;
+    const ca = a.category || "";
+    const cb = b.category || "";
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    return a.id - b.id;
+  }
+
   function sortedScenarios() {
-    return state.scenarios.slice().sort((a, b) => a.id - b.id);
+    return state.scenarios.slice().sort(compareScenarios);
   }
 
   function scenarioMatchesStatus(sc) {
