@@ -1,0 +1,86 @@
+# Walrus :: middle SQL, цикл в рекурсивном CTE
+
+id: 157
+grade: middle
+category: sql-correctness
+title: org-chart-query-hangs-on-cycle
+description: "Функция walrus_mid_org_chart.org_chain(1) не завершается и обрывается по statement_timeout, хотя в таблице employees всего два сотрудника; ожидалось получение конечного дерева подчинения без зависания."
+solution: |
+  Почему возникает. Функция org_chain строит иерархию рекурсивным CTE с UNION ALL и соединением по parent_id, не проверяя повторное появление узла. В таблице employees у сотрудников 1 и 2 ссылки parent_id образуют цикл 1 → 2 → 1, поэтому рекурсивная часть порождает бесконечное множество строк и запрос не завершается, пока его не остановит statement_timeout.
+
+  Как исправить. Проверьте данные employees на цикл по parent_id и посмотрите определение org_chain. Добавьте в рекурсивный CTE защиту от повторного узла, например массив пути: во второй части выборки WHERE NOT e.id = ANY(t.path) и t.path || e.id. Пересоздайте функцию с этой проверкой и выполните SELECT id, depth FROM walrus_mid_org_chart.org_chain(1); — запрос вернёт конечное число строк. В PostgreSQL 14+ можно использовать стандартное предложение CYCLE id SET is_cycle USING path. Если цикл в данных ошибка, дополнительно исправьте parent_id или добавьте ограничение, запрещающее циклы.
+
+  Как не допустить. Перед рекурсивными запросами по иерархиям проверяйте данные на циклы или используйте CYCLE/путь в каждом WITH RECURSIVE. Не полагайтесь на то, что внешние ключи гарантируют ацикличность дерева: parent_id может ссылаться на любого сотрудника, включая потомка. Добавляйте тесты с циклом и ограничивайте выполнение отчётов statement_timeout.
+
+  Полезные команды.
+  SELECT id, parent_id FROM walrus_mid_org_chart.employees ORDER BY id; — покажет цикл в ссылках parent_id.
+  SELECT pg_get_functiondef('walrus_mid_org_chart.org_chain(integer)'::regprocedure); — покажет рекурсивный CTE без проверки пути.
+  SET statement_timeout = '1500ms'; SELECT count(*) FROM walrus_mid_org_chart.org_chain(1); — воспроизведёт остановку по таймауту.
+  SELECT id, depth FROM walrus_mid_org_chart.org_chain(1); — после добавления проверки пути должен вернуть конечный результат.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_org_chart CASCADE;
+      CREATE SCHEMA walrus_mid_org_chart;
+      COMMENT ON SCHEMA walrus_mid_org_chart IS 'walrus:org-chart-query-hangs-on-cycle';
+      CREATE TABLE walrus_mid_org_chart.employees (
+        id integer PRIMARY KEY,
+        parent_id integer REFERENCES walrus_mid_org_chart.employees(id),
+        name text NOT NULL
+      );
+      INSERT INTO walrus_mid_org_chart.employees VALUES
+        (1, 2, 'Анна'),
+        (2, 1, 'Борис');
+      CREATE FUNCTION walrus_mid_org_chart.org_chain(root_id integer)
+      RETURNS TABLE(id integer, depth integer)
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        RETURN QUERY
+        WITH RECURSIVE tree AS (
+          SELECT e.id, 1 AS depth
+          FROM walrus_mid_org_chart.employees e
+          WHERE e.id = root_id
+          UNION ALL
+          SELECT e.id, t.depth + 1
+          FROM walrus_mid_org_chart.employees e
+          JOIN tree t ON e.parent_id = t.id
+        )
+        SELECT tree.id, tree.depth FROM tree;
+      END;
+      $fn$;
+    END;
+    $walrus$;
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -c \"SET statement_timeout = '1500ms'; SELECT count(*) FROM walrus_mid_org_chart.org_chain(1)\"" 2>&1 || true)
+    if echo "$out" | grep -q 'statement timeout'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите данные employees и определение рекурсивной функции org_chain; проверьте, есть ли цикл по parent_id."
+- "Рекурсивный CTE с UNION ALL повторно обходит уже посещённые узлы и не может завершиться."
+- "Проверочный ремонт: пересоздайте функцию с массивом пути и условием WHERE NOT e.id = ANY(t.path) (или с предложением CYCLE)."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_org_chart'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:org-chart-query-hangs-on-cycle') THEN
+        DROP SCHEMA walrus_mid_org_chart CASCADE;
+      END IF;
+    END;
+    $walrus$;

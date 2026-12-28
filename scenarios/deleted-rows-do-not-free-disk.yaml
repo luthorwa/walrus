@@ -1,0 +1,64 @@
+# Walrus :: junior OPS, VACUUM не возвращает место на диск после массового DELETE
+
+id: 141
+grade: junior
+category: ops-incident
+title: deleted-rows-do-not-free-disk
+description: "После удаления 36000 из 40000 строк таблицы walrus_jr_disk.events и выполнения VACUUM таблица всё ещё занимает около 23 MB по pg_total_relation_size, хотя в ней осталось 4000 строк; ожидалось освобождение места на диске."
+solution: |
+  Почему возникает. DELETE не удаляет версии строк физически, а только помечает их мёртвыми для текущего снимка. Обычный VACUUM очищает такие версии и записывает освободившиеся страницы в карту свободного пространства той же таблицы, чтобы PostgreSQL мог переиспользовать место под новые строки. Файл таблицы при этом не уменьшается: страницы остаются выделенными отношению, поэтому pg_total_relation_size показывает прежние ~23 MB, хотя живых строк всего 4000. Уменьшить файл без переписывания таблицы нельзя, а разбросанные по страницам живые строки не дают усечь хвост.
+
+  Как исправить. Сначала убедитесь, что данные на месте и проблема именно в физическом размере: SELECT count(*), pg_size_pretty(pg_total_relation_size('walrus_jr_disk.events')) FROM walrus_jr_disk.events;. Чтобы вернуть место операционной системе, перепишите таблицу командой VACUUM FULL walrus_jr_disk.events; — она выполняется вне транзакции, берёт ACCESS EXCLUSIVE lock и пересоздаёт таблицу, поэтому делайте это в окно обслуживания и следите за свободным местом. Альтернатива для эксплуатации — расширение pg_repack, которое переписывает таблицу с короткой блокировкой в конце, но требует установленного расширения. После VACUUM FULL проверьте, что строк по-прежнему 4000, а размер таблицы уменьшился примерно до 2.4 MB.
+
+  Как не допустить. Не путайте освобождение места внутри PostgreSQL с возвратом диска ОС: обычный VACUUM и autovacuum предотвращают неконтролируемый рост и переиспользуют страницы, но не сжимают файлы. Для больших таблиц с регулярным удалением устаревших данных используйте секционирование и DROP/отсоединение старых партиций вместо массового DELETE. Мониторьте pg_total_relation_size, n_dead_tup и bloat, планируйте VACUUM FULL или pg_repack с учётом блокировок и свободного места, а перед обслуживанием проверяйте, что autovacuum не мешает операции.
+
+  Полезные команды.
+  SELECT count(*), pg_size_pretty(pg_total_relation_size('walrus_jr_disk.events')) FROM walrus_jr_disk.events; — покажет 4000 живых строк и всё ещё большой физический размер.
+  SELECT pg_size_pretty(pg_total_relation_size('walrus_jr_disk.events')); — проверит размер таблицы вместе с индексами до и после обслуживания.
+  VACUUM FULL walrus_jr_disk.events; — перепишет таблицу и вернёт место диску; выполняется вне транзакции и блокирует таблицу.
+  SELECT relname, n_live_tup, n_dead_tup FROM pg_stat_user_tables WHERE schemaname = 'walrus_jr_disk'; — покажет оценку живых и мёртвых строк для контроля bloat.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP SCHEMA IF EXISTS walrus_jr_disk CASCADE;
+    CREATE SCHEMA walrus_jr_disk;
+    COMMENT ON SCHEMA walrus_jr_disk IS 'walrus:deleted-rows-do-not-free-disk';
+    CREATE TABLE walrus_jr_disk.events (id integer PRIMARY KEY, payload text NOT NULL);
+    INSERT INTO walrus_jr_disk.events
+    SELECT g, repeat(md5(g::text), 16) FROM generate_series(1, 40000) AS g;
+    DELETE FROM walrus_jr_disk.events WHERE id % 10 <> 0;
+    SQL
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1 -c "VACUUM (ANALYZE) walrus_jr_disk.events"'
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN (SELECT count(*) FROM walrus_jr_disk.events) = 4000
+       AND pg_total_relation_size('walrus_jr_disk.events') < 12 * 1024 * 1024
+      THEN 0 ELSE 1
+    END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните число живых строк и физический размер: SELECT count(*), pg_size_pretty(pg_total_relation_size('walrus_jr_disk.events')) FROM walrus_jr_disk.events;."
+- "Обычный VACUUM только помечает страницы свободными для повторного использования внутри таблицы и не возвращает место файловой системе; пустые страницы остаются в файле."
+- "Проверочный ремонт: VACUUM FULL walrus_jr_disk.events; (вне транзакции; на время переписывания таблица блокируется) или pg_repack для онлайн-варианта."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_disk'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:deleted-rows-do-not-free-disk') THEN
+        DROP TABLE IF EXISTS walrus_jr_disk.events;
+        DROP SCHEMA walrus_jr_disk;
+      END IF;
+    END;
+    $walrus$;

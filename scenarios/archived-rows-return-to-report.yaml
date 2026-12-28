@@ -1,0 +1,63 @@
+# Walrus :: junior SQL, приоритет AND над OR в фильтре представления
+
+id: 108
+grade: junior
+category: sql-correctness
+title: archived-rows-return-to-report
+description: "В очереди walrus_jr_or_filter.active_queue осталась архивная заявка id=3 (status=active, archived=true), хотя ожидались только неархивные active и pending: id=1 и id=2."
+solution: |
+  Почему возникает. В условии WHERE оператор AND связывает операнды сильнее, чем OR. Запись status = 'active' OR status = 'pending' AND NOT archived читается как status = 'active' OR (status = 'pending' AND NOT archived): для active проверка archived не применяется, поэтому архивная активная строка проходит в отчёт.
+
+  Как исправить. Сравните выдачу active_queue с ожидаемым набором id=1 и id=2 и проверьте текст представления. Заключите группу OR в скобки: WHERE (status = 'active' OR status = 'pending') AND NOT archived; ещё надёжнее заменить её на status IN ('active', 'pending'). После пересоздания представления архивная заявка id=3 исчезнет.
+
+  Как не допустить. Не смешивайте OR и AND без скобок; в фильтрах статусов используйте IN или явные скобки. Добавьте тест на строку, которая подходит по статусу, но должна отсекаться другим условием, — например, archived = true.
+
+  Полезные команды.
+  SELECT id, status, archived FROM walrus_jr_or_filter.active_queue ORDER BY id; — покажет лишнюю архивную строку id=3.
+  SELECT pg_get_viewdef('walrus_jr_or_filter.active_queue'::regclass, true); — покажет WHERE без скобок вокруг условий статуса.
+  CREATE OR REPLACE VIEW walrus_jr_or_filter.active_queue AS SELECT id, status, archived FROM walrus_jr_or_filter.tasks WHERE (status = 'active' OR status = 'pending') AND NOT archived; — оставит только id=1 и id=2.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_or_filter;
+      COMMENT ON SCHEMA walrus_jr_or_filter IS 'walrus:archived-rows-return-to-report';
+      CREATE TABLE walrus_jr_or_filter.tasks (id integer PRIMARY KEY, status text NOT NULL, archived boolean NOT NULL DEFAULT false);
+      INSERT INTO walrus_jr_or_filter.tasks VALUES
+        (1, 'active', false), (2, 'pending', false), (3, 'active', true), (4, 'pending', true);
+      CREATE VIEW walrus_jr_or_filter.active_queue AS
+        SELECT id, status, archived FROM walrus_jr_or_filter.tasks
+        WHERE status = 'active' OR status = 'pending' AND NOT archived;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT array_agg(id ORDER BY id) FROM walrus_jr_or_filter.active_queue)
+      IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM walrus_jr_or_filter.tasks WHERE status IN ('active', 'pending') AND NOT archived)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните список id в active_queue с ожидаемыми строками таблицы tasks."
+- "Посмотрите, как PostgreSQL группирует OR и AND в WHERE; для активных строк условие archived теряется."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_or_filter.active_queue AS SELECT id, status, archived FROM walrus_jr_or_filter.tasks WHERE (status = 'active' OR status = 'pending') AND NOT archived;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_or_filter'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:archived-rows-return-to-report') THEN
+        DROP VIEW IF EXISTS walrus_jr_or_filter.active_queue;
+        DROP TABLE IF EXISTS walrus_jr_or_filter.tasks;
+        DROP SCHEMA walrus_jr_or_filter;
+      END IF;
+    END;
+    $walrus$;

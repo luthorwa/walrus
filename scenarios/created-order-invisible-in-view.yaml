@@ -1,0 +1,69 @@
+# Walrus :: middle SQL, вставка через простое представление без CHECK OPTION
+
+id: 145
+grade: middle
+category: sql-correctness
+title: created-order-invisible-in-view
+description: "Новая строка id=2, вставленная через представление walrus_mid_orders_view.active_orders со статусом archived, отсутствует в этом представлении, но лежит в базовой таблице orders; ожидалось, что представление не примет заказ вне своего условия."
+solution: |
+  Почему возникает. active_orders — простое представление над одной таблицей с фильтром status = 'active'. PostgreSQL разрешает INSERT в такое представление без WITH CHECK OPTION: базовая таблица получает строку, но условие представления не проверяется. В результате заказ со статусом archived успешно записывается в orders и сразу становится невидимым для запросов через active_orders.
+
+  Как исправить. Сначала сравните SELECT count(*) по orders и active_orders и посмотрите определение представления. Удалите ошибочно созданную строку id=2 из orders (или исправьте её статус по бизнес-правилу), затем пересоздайте представление с проверкой условия: CREATE OR REPLACE VIEW walrus_mid_orders_view.active_orders AS SELECT id, status FROM walrus_mid_orders_view.orders WHERE status = 'active' WITH CHECK OPTION;. После этого попытка вставить archived через active_orders должна отклоняться ошибкой check option, а active_orders должна показывать только активные строки.
+
+  Как не допустить. Для представлений, через которые приложение пишет данные, явно задавайте WITH CHECK OPTION, если строки вне фильтра недопустимы. Проверяйте в тестах не только SELECT из представления, но и INSERT/UPDATE строк, не проходящих его условие. Помните, что WITH CHECK OPTION работает для автоматически обновляемых представлений; для сложных представлений с join или агрегатами нужны INSTEAD OF-триггеры или отдельный слой записи.
+
+  Полезные команды.
+  SELECT id, status FROM walrus_mid_orders_view.orders ORDER BY id; — покажет обе строки в базовой таблице.
+  SELECT id, status FROM walrus_mid_orders_view.active_orders ORDER BY id; — покажет только видимые представлением строки.
+  SELECT check_option FROM information_schema.views WHERE table_schema = 'walrus_mid_orders_view' AND table_name = 'active_orders'; — покажет NONE, пока у представления нет проверки условия.
+  CREATE OR REPLACE VIEW walrus_mid_orders_view.active_orders AS SELECT id, status FROM walrus_mid_orders_view.orders WHERE status = 'active' WITH CHECK OPTION; — запретит вставку и обновление строк вне условия представления.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_orders_view CASCADE;
+      CREATE SCHEMA walrus_mid_orders_view;
+      COMMENT ON SCHEMA walrus_mid_orders_view IS 'walrus:created-order-invisible-in-view';
+      CREATE TABLE walrus_mid_orders_view.orders (
+        id integer PRIMARY KEY,
+        status text NOT NULL
+      );
+      INSERT INTO walrus_mid_orders_view.orders VALUES (1, 'active');
+      CREATE VIEW walrus_mid_orders_view.active_orders AS
+        SELECT id, status FROM walrus_mid_orders_view.orders WHERE status = 'active';
+      INSERT INTO walrus_mid_orders_view.active_orders (id, status) VALUES (2, 'archived');
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_orders_view.active_orders') IS NULL THEN 0
+      WHEN EXISTS (SELECT 1 FROM walrus_mid_orders_view.orders WHERE id = 2 AND status = 'archived')
+        OR coalesce((SELECT check_option FROM information_schema.views
+                     WHERE table_schema = 'walrus_mid_orders_view'
+                       AND table_name = 'active_orders'), 'NONE') <> 'CASCADED'
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните количество строк в walrus_mid_orders_view.orders и active_orders и посмотрите pg_get_viewdef для active_orders."
+- "Простое представление с фильтром разрешает INSERT без проверки условия, поэтому строка вне фильтра сохраняется в базовой таблице и пропадает из представления."
+- "Проверочный ремонт: удалите строку id=2 и пересоздайте представление с WITH CHECK OPTION; после этого вставка archived через представление должна отклоняться."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_orders_view'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:created-order-invisible-in-view') THEN
+        DROP SCHEMA walrus_mid_orders_view CASCADE;
+      END IF;
+    END;
+    $walrus$;

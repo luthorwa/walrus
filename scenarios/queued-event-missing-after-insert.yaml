@@ -1,0 +1,72 @@
+# Walrus :: middle SQL, ON CONFLICT DO NOTHING RETURNING не возвращает строку
+
+id: 164
+grade: middle
+category: sql-correctness
+title: queued-event-missing-after-insert
+description: "Повторный вызов walrus_mid_outbox.enqueue_event('order-1', 'retry') возвращает NULL вместо идентификатора уже существующего события id=1, и вызывающий код не может получить id события; ожидалось возвращение 1."
+solution: |
+  Почему возникает. Функция enqueue_event выполняет INSERT ... ON CONFLICT (event_key) DO NOTHING RETURNING id. При конфликте по event_key PostgreSQL не вставляет новую строку и не возвращает строку из RETURNING, поэтому скалярная SQL-функция возвращает NULL. Приложение ожидает идентификатор события, но для уже существующего события его нет.
+
+  Как исправить. Посмотрите определение функции и проверьте поведение SELECT walrus_mid_outbox.enqueue_event('order-1', 'retry'). Если при повторе нужно вернуть id существующей строки, замените DO NOTHING на DO UPDATE: INSERT INTO walrus_mid_outbox.outbox (event_key, payload) VALUES (p_key, p_payload) ON CONFLICT (event_key) DO UPDATE SET payload = EXCLUDED.payload RETURNING id;. После пересоздания функции повторный вызов должен вернуть id=1 (и обновить payload, если это допустимо). Если обновлять payload при повторе нельзя, используйте DO UPDATE SET event_key = EXCLUDED.event_key либо сделайте отдельный SELECT id после INSERT ... DO NOTHING.
+
+  Как не допустить. Помните, что RETURNING возвращает только реально вставленные или обновлённые строки: при DO NOTHING результат может быть пустым. Явно описывайте в коде API поведение при конфликте и проверяйте его тестом на повторную вставку. В PL/pgSQL можно использовать INSERT ... ON CONFLICT ... DO UPDATE ... RETURNING ... INTO переменную и обрабатывать отсутствие строки.
+
+  Полезные команды.
+  SELECT id, event_key, payload FROM walrus_mid_outbox.outbox; — покажет существующее событие order-1 с id=1.
+  SELECT walrus_mid_outbox.enqueue_event('order-1', 'retry'); — вернёт NULL до исправления.
+  CREATE OR REPLACE FUNCTION walrus_mid_outbox.enqueue_event(p_key text, p_payload text) RETURNS integer LANGUAGE sql AS $f$ INSERT INTO walrus_mid_outbox.outbox (event_key, payload) VALUES (p_key, p_payload) ON CONFLICT (event_key) DO UPDATE SET payload = EXCLUDED.payload RETURNING id; $f$; — начнёт возвращать id существующей строки.
+  SELECT walrus_mid_outbox.enqueue_event('order-1', 'retry'); — после исправления должен вернуть 1.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_outbox CASCADE;
+      CREATE SCHEMA walrus_mid_outbox;
+      COMMENT ON SCHEMA walrus_mid_outbox IS 'walrus:queued-event-missing-after-insert';
+      CREATE TABLE walrus_mid_outbox.outbox (
+        id serial PRIMARY KEY,
+        event_key text NOT NULL UNIQUE,
+        payload text NOT NULL
+      );
+      INSERT INTO walrus_mid_outbox.outbox (event_key, payload) VALUES ('order-1', 'first');
+      CREATE FUNCTION walrus_mid_outbox.enqueue_event(p_key text, p_payload text)
+      RETURNS integer
+      LANGUAGE sql AS $fn$
+        INSERT INTO walrus_mid_outbox.outbox (event_key, payload)
+        VALUES (p_key, p_payload)
+        ON CONFLICT (event_key) DO NOTHING
+        RETURNING id;
+      $fn$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_outbox.outbox') IS NULL THEN 0
+      WHEN walrus_mid_outbox.enqueue_event('order-1', 'retry') IS NULL THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение enqueue_event и проверьте, что возвращает повторный вызов для уже существующего event_key."
+- "ON CONFLICT DO NOTHING не возвращает строку в RETURNING при конфликте, поэтому скалярная функция получает NULL."
+- "Проверочный ремонт: замените DO NOTHING на DO UPDATE SET payload = EXCLUDED.payload RETURNING id или сделайте отдельный SELECT id после конфликта."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_outbox'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:queued-event-missing-after-insert') THEN
+        DROP SCHEMA walrus_mid_outbox CASCADE;
+      END IF;
+    END;
+    $walrus$;

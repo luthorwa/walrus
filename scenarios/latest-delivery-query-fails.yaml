@@ -1,0 +1,81 @@
+# Walrus :: middle SQL, DISTINCT ON и порядок ORDER BY
+
+id: 161
+grade: middle
+category: sql-correctness
+title: latest-delivery-query-fails
+description: "Вызов функции walrus_mid_distinct.latest_deliveries() завершается ошибкой SELECT DISTINCT ON expressions must match initial ORDER BY expressions, и отчёт по последним доставкам не строится, хотя в таблице deliveries есть два заказа; ожидалась одна строка на заказ."
+solution: |
+  Почему возникает. Функция использует SELECT DISTINCT ON (order_id), что требует, чтобы список ORDER BY начинался с тех же выражений в том же порядке. В запросе указано только ORDER BY delivered_at DESC, поэтому PostgreSQL отклоняет запрос: непонятно, какую строку выбирать для каждого order_id, если сортировка не начинается с order_id.
+
+  Как исправить. Посмотрите определение функции и перепишите ORDER BY так, чтобы сначала шёл order_id, а затем правило выбора последней доставки: ORDER BY order_id, delivered_at DESC. Например, CREATE OR REPLACE FUNCTION walrus_mid_distinct.latest_deliveries() RETURNS TABLE(order_id integer, delivered_at timestamp, status text) LANGUAGE sql AS $f$ SELECT DISTINCT ON (order_id) order_id, delivered_at, status FROM walrus_mid_distinct.deliveries ORDER BY order_id, delivered_at DESC; $f$;. После этого вызовите функцию — она должна вернуть по одной строке на каждый заказ с последней доставкой.
+
+  Как не допустить. При использовании DISTINCT ON всегда явно задавайте ORDER BY с ведущими столбцами DISTINCT ON и сортировкой внутри группы. Если нужна последняя строка по каждой группе, можно также применять оконную функцию row_number() OVER (PARTITION BY ... ORDER BY ...). Покрывайте тестами заказы с несколькими доставками и одинаковыми временными метками.
+
+  Полезные команды.
+  SELECT order_id, delivered_at, status FROM walrus_mid_distinct.deliveries ORDER BY order_id, delivered_at; — покажет все доставки по заказам.
+  SELECT pg_get_functiondef('walrus_mid_distinct.latest_deliveries()'::regprocedure); — покажет DISTINCT ON и неправильный ORDER BY.
+  SELECT * FROM walrus_mid_distinct.latest_deliveries(); — воспроизведёт ошибку до исправления.
+  CREATE OR REPLACE FUNCTION walrus_mid_distinct.latest_deliveries() RETURNS TABLE(order_id integer, delivered_at timestamp, status text) LANGUAGE sql AS $f$ SELECT DISTINCT ON (order_id) order_id, delivered_at, status FROM walrus_mid_distinct.deliveries ORDER BY order_id, delivered_at DESC; $f$; — исправит запрос.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_distinct CASCADE;
+      CREATE SCHEMA walrus_mid_distinct;
+      COMMENT ON SCHEMA walrus_mid_distinct IS 'walrus:latest-delivery-query-fails';
+      CREATE TABLE walrus_mid_distinct.deliveries (
+        id integer PRIMARY KEY,
+        order_id integer NOT NULL,
+        delivered_at timestamp NOT NULL,
+        status text NOT NULL
+      );
+      INSERT INTO walrus_mid_distinct.deliveries VALUES
+        (1, 1, TIMESTAMP '2026-02-01 10:00:00', 'packed'),
+        (2, 1, TIMESTAMP '2026-02-01 12:00:00', 'delivered'),
+        (3, 2, TIMESTAMP '2026-02-01 11:00:00', 'delivered');
+      CREATE FUNCTION walrus_mid_distinct.latest_deliveries()
+      RETURNS TABLE(order_id integer, delivered_at timestamp, status text)
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        RETURN QUERY
+        SELECT DISTINCT ON (d.order_id) d.order_id, d.delivered_at, d.status
+        FROM walrus_mid_distinct.deliveries d
+        ORDER BY d.delivered_at DESC;
+      END;
+      $fn$;
+    END;
+    $walrus$;
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(su postgres -c "psql -X -q -d postgres -c 'SELECT * FROM walrus_mid_distinct.latest_deliveries()'" 2>&1 || true)
+    if echo "$out" | grep -q 'DISTINCT ON expressions must match initial ORDER BY'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение функции latest_deliveries и данные deliveries по каждому заказу."
+- "DISTINCT ON (order_id) требует, чтобы ORDER BY начинался с order_id, а затем уже с правила выбора строки."
+- "Проверочный ремонт: пересоздайте функцию с ORDER BY order_id, delivered_at DESC."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_distinct'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:latest-delivery-query-fails') THEN
+        DROP SCHEMA walrus_mid_distinct CASCADE;
+      END IF;
+    END;
+    $walrus$;

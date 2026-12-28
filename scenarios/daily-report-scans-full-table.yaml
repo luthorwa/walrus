@@ -1,0 +1,70 @@
+# Walrus :: middle SQL, приведение столбца к date мешает индексу
+
+id: 124
+grade: middle
+category: sql-correctness
+title: daily-report-scans-full-table
+description: "Отчёт за 1 февраля из представления walrus_jr_date_cast.daily_events читает все 20000 строк таблицы events: EXPLAIN показывает Seq Scan по events, хотя индекс events_occurred_idx по occurred_at создан и на 1 февраля приходится около 20 строк."
+solution: |
+  Почему возникает. В условии представления column occurred_at преобразуется к date выражением occurred_at::date, поэтому индекс построен по исходному timestamptz, а условие — по вычисляемому значению. B-tree индекс events_occurred_idx не может быть использован для такого предиката, и планировщик выбирает Seq Scan по всей таблице.
+
+  Как исправить. Перепишите фильтр как диапазон по исходному столбцу: occurred_at >= TIMESTAMPTZ '2026-02-01 00:00:00+00' AND occurred_at < TIMESTAMPTZ '2026-02-02 00:00:00+00'. После пересоздания daily_events выполните EXPLAIN и убедитесь, что появился Index Scan или Bitmap Heap Scan по events_occurred_idx. При необходимости выполните ANALYZE.
+
+  Как не допустить. Не оборачивайте индексируемый столбец в функцию или приведение типа в WHERE; преобразуйте границы диапазона, а не столбец. Если нужен поиск по календарной дате в другой зоне, стройте timestamptz-границы через AT TIME ZONE и добавляйте тест на план запроса.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_jr_date_cast.daily_events'::regclass, true); — покажет условие с occurred_at::date.
+  EXPLAIN (COSTS ON) SELECT id, payload FROM walrus_jr_date_cast.daily_events; — покажет Seq Scan по events.
+  SELECT walrus_jr_date_cast.plan_node(); — вернёт Seq Scan до исправления и индексный узел после него.
+  CREATE OR REPLACE VIEW walrus_jr_date_cast.daily_events AS SELECT id, payload FROM walrus_jr_date_cast.events WHERE occurred_at >= TIMESTAMPTZ '2026-02-01 00:00:00+00' AND occurred_at < TIMESTAMPTZ '2026-02-02 00:00:00+00'; — откроет планировщику индекс events_occurred_idx.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_date_cast;
+      COMMENT ON SCHEMA walrus_jr_date_cast IS 'walrus:daily-report-scans-full-table';
+      CREATE TABLE walrus_jr_date_cast.events (id integer PRIMARY KEY, occurred_at timestamptz NOT NULL, payload text NOT NULL);
+      INSERT INTO walrus_jr_date_cast.events
+      SELECT g, TIMESTAMPTZ '2026-01-01 00:00:00+00' + (g * interval '72 minutes'), repeat(md5(g::text), 8)
+      FROM generate_series(1, 20000) AS g;
+      CREATE INDEX events_occurred_idx ON walrus_jr_date_cast.events (occurred_at);
+      ANALYZE walrus_jr_date_cast.events;
+      CREATE VIEW walrus_jr_date_cast.daily_events AS
+        SELECT id, payload FROM walrus_jr_date_cast.events WHERE occurred_at::date = DATE '2026-02-01';
+      CREATE FUNCTION walrus_jr_date_cast.plan_node() RETURNS text LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id, payload FROM walrus_jr_date_cast.daily_events' INTO p;
+        RETURN p->0->'Plan'->>'Node Type';
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: SELECT walrus_jr_date_cast.plan_node();
+  expect: "Seq Scan"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите условие daily_events и сравните его с определением events_occurred_idx. Выполните EXPLAIN."
+- "Приведение occurred_at::date не даёт использовать btree по occurred_at. Замените его диапазоном по исходному столбцу."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_date_cast.daily_events AS SELECT id, payload FROM walrus_jr_date_cast.events WHERE occurred_at >= TIMESTAMPTZ '2026-02-01 00:00:00+00' AND occurred_at < TIMESTAMPTZ '2026-02-02 00:00:00+00';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_date_cast'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:daily-report-scans-full-table') THEN
+        DROP VIEW IF EXISTS walrus_jr_date_cast.daily_events;
+        DROP FUNCTION IF EXISTS walrus_jr_date_cast.plan_node();
+        DROP TABLE IF EXISTS walrus_jr_date_cast.events;
+        DROP SCHEMA walrus_jr_date_cast;
+      END IF;
+    END;
+    $walrus$;

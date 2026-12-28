@@ -1,0 +1,71 @@
+# Walrus :: junior SQL, CHECK пропускает NULL
+
+id: 116
+grade: junior
+category: sql-correctness
+title: null-amount-passes-positive-check
+description: "В таблице walrus_jr_check_null.payments строка id=2 с amount = NULL сохранена, хотя ограничение amount_positive должно допускать только положительные суммы; отрицательные значения таблица отклоняет."
+solution: |
+  Почему возникает. Ограничение CHECK (amount > 0) считает условие с NULL неопределённым, а не ложным. PostgreSQL пропускает строку, если CHECK не вернул false, поэтому NULL проходит проверку наравне с положительными значениями, хотя для бизнеса это отсутствие суммы.
+
+  Как исправить. Добавьте на столбец ограничение NOT NULL, а если проверка должна запрещать NULL и при отсутствии отдельного NOT NULL, сформулируйте CHECK как amount IS NOT NULL AND amount > 0. После изменения убедитесь, что вставка NULL отклоняется, а положительные суммы по-прежнему проходят. Перед ALTER TABLE удалите или исправьте уже существующую строку id=2.
+
+  Как не допустить. Для обязательных сумм и дат всегда сочетайте NOT NULL с CHECK; помните, что CHECK не заменяет NOT NULL. Проверяйте в тестах миграций вставку NULL, ноль и отрицательного значения, а не только корректных данных.
+
+  Полезные команды.
+  SELECT id, amount FROM walrus_jr_check_null.payments ORDER BY id; — покажет строку id=2 с NULL.
+  SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'walrus_jr_check_null.payments'::regclass; — покажет CHECK (amount > 0) без IS NOT NULL.
+  SELECT walrus_jr_check_null.accepts_null(); — вернёт true, пока таблица принимает NULL.
+  ALTER TABLE walrus_jr_check_null.payments ALTER COLUMN amount SET NOT NULL; — закроет NULL; перед этим уберите строку id=2 или заполните её суммой.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_check_null;
+      COMMENT ON SCHEMA walrus_jr_check_null IS 'walrus:null-amount-passes-positive-check';
+      CREATE TABLE walrus_jr_check_null.payments (
+        id integer PRIMARY KEY,
+        amount numeric(10,2) CONSTRAINT amount_positive CHECK (amount > 0)
+      );
+      INSERT INTO walrus_jr_check_null.payments VALUES (1, 100.00), (2, NULL);
+      CREATE FUNCTION walrus_jr_check_null.accepts_null() RETURNS boolean LANGUAGE plpgsql AS $f$
+      BEGIN
+        BEGIN
+          INSERT INTO walrus_jr_check_null.payments VALUES (-1, NULL);
+          RAISE EXCEPTION USING ERRCODE = 'W0116', MESSAGE = 'rollback the probe';
+        EXCEPTION
+          WHEN check_violation THEN RETURN false;
+          WHEN SQLSTATE 'W0116' THEN RETURN true;
+        END;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_jr_check_null.accepts_null() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите строку id=2 и определение ограничения amount_positive. Попробуйте мысленно вставить NULL: CHECK возвращает unknown."
+- "CHECK пропускает NULL. Добавьте NOT NULL или условие IS NOT NULL в CHECK; не забудьте про существующую строку id=2."
+- "Проверочный ремонт: ALTER TABLE walrus_jr_check_null.payments ALTER COLUMN amount SET NOT NULL;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_check_null'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:null-amount-passes-positive-check') THEN
+        DROP FUNCTION IF EXISTS walrus_jr_check_null.accepts_null();
+        DROP TABLE IF EXISTS walrus_jr_check_null.payments;
+        DROP SCHEMA walrus_jr_check_null;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,89 @@
+# Walrus :: middle OPS, глобальный track_counts выключен
+
+id: 169
+grade: middle
+category: ops-incident
+title: table-changes-not-counted
+description: "После серии UPDATE и DELETE в таблице walrus_mid_stats_visibility.orders в pg_stat_user_tables остаются нулевыми n_tup_upd, n_tup_del и n_dead_tup, хотя в таблице осталась одна строка из 200; ожидалось, что счётчики изменений будут обновляться."
+solution: |
+  Почему возникает. В кластере глобально выключен параметр track_counts: ALTER SYSTEM записал track_counts = off в postgresql.auto.conf. При выключенном сборе статистики PostgreSQL не учитывает INSERT, UPDATE и DELETE в pg_stat_user_tables, поэтому n_tup_ins, n_tup_upd, n_tup_del и n_dead_tup остаются равны нулю. Мёртвые версии строк при этом реально существуют, но autovacuum и мониторинг не видят активности таблицы, и оценки планировщика перестают обновляться.
+
+  Как исправить. Проверьте действующее значение и источник: SHOW track_counts; SELECT name, setting, source FROM pg_settings WHERE name = 'track_counts';. Затем верните штатное значение и перечитайте конфигурацию: ALTER SYSTEM RESET track_counts; SELECT pg_reload_conf();. Дождитесь, пока SHOW track_counts вернёт on. Для текущей таблицы обновите статистику командой VACUUM (ANALYZE) walrus_mid_stats_visibility.orders; после следующих изменений счётчики начнут расти. Если параметр задан не через ALTER SYSTEM, а в конфигурации Patroni или конфиг-менеджменте, исправьте основной источник, иначе после перезапуска или failover значение вернётся.
+
+  Как не допустить. Храните track_counts и связанные параметры статистики в управляемой конфигурации и проверяйте их после миграций и рестартов. Настройте алерт на несоответствие реальной нагрузки и счётчиков pg_stat_user_tables, а также на рост мёртвых версий без autovacuum. Не отключайте сбор статистики на постоянной основе: без него ломаются autovacuum, оценка планов и диагностика блокировок.
+
+  Полезные команды.
+  SHOW track_counts; — покажет off, если сбор статистики таблиц отключён.
+  SELECT n_live_tup, n_dead_tup, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables WHERE schemaname = 'walrus_mid_stats_visibility' AND relname = 'orders'; — покажет нулевые счётчики при реальных изменениях.
+  ALTER SYSTEM RESET track_counts; SELECT pg_reload_conf(); — вернёт штатное значение и перечитает конфигурацию.
+  VACUUM (ANALYZE) walrus_mid_stats_visibility.orders; — обновит статистику таблицы после включения сбора данных.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM SET track_counts = off;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c 'SHOW track_counts'" 2>/dev/null || true)
+      if [ "$value" = "off" ]; then break; fi
+      sleep 1
+    done
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP SCHEMA IF EXISTS walrus_mid_stats_visibility CASCADE;
+    CREATE SCHEMA walrus_mid_stats_visibility;
+    COMMENT ON SCHEMA walrus_mid_stats_visibility IS 'walrus:table-changes-not-counted';
+    CREATE TABLE walrus_mid_stats_visibility.orders (
+      id integer PRIMARY KEY,
+      status text NOT NULL,
+      amount integer NOT NULL
+    );
+    INSERT INTO walrus_mid_stats_visibility.orders
+    SELECT g, 'new', g * 10 FROM generate_series(1, 200) AS g;
+    UPDATE walrus_mid_stats_visibility.orders
+    SET status = 'paid', amount = amount + 5;
+    DELETE FROM walrus_mid_stats_visibility.orders WHERE id > 1;
+    SELECT pg_stat_force_next_flush();
+    SQL
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_stats_visibility.orders') IS NULL THEN 0
+      WHEN current_setting('track_counts') = 'off'
+       AND coalesce((
+         SELECT n_tup_upd FROM pg_stat_user_tables
+         WHERE schemaname = 'walrus_mid_stats_visibility' AND relname = 'orders'
+       ), 0) = 0
+       AND coalesce((
+         SELECT n_dead_tup FROM pg_stat_user_tables
+         WHERE schemaname = 'walrus_mid_stats_visibility' AND relname = 'orders'
+       ), 0) = 0
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните реальное число строк и выполненные UPDATE/DELETE в walrus_mid_stats_visibility.orders со счётчиками pg_stat_user_tables и проверьте параметр track_counts."
+- "Сбор статистики таблиц отключён на уровне кластера: счётчики n_tup_* и n_dead_tup не обновляются, поэтому autovacuum и оценки планов не видят изменений."
+- "Проверочный ремонт: ALTER SYSTEM RESET track_counts; SELECT pg_reload_conf(); дождитесь SHOW track_counts = on, затем выполните VACUUM (ANALYZE) walrus_mid_stats_visibility.orders."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET track_counts;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c 'SHOW track_counts'" 2>/dev/null || true)
+      if [ "$value" = "on" ]; then break; fi
+      sleep 1
+    done
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP SCHEMA IF EXISTS walrus_mid_stats_visibility CASCADE;
+    SQL

@@ -1,0 +1,74 @@
+# Walrus :: junior SQL, деление на COUNT при отсутствии заказов
+
+id: 107
+grade: junior
+category: sql-correctness
+title: report-fails-on-zero-orders
+description: "Отчёт walrus_jr_zero_orders.avg_order падает с ошибкой division by zero при выводе клиента id=2 без заказов, хотя для клиента id=1 средний чек считается; ожидалось значение 0 для клиента без заказов."
+solution: |
+  Почему возникает. Представление соединяет клиентов с заказами через LEFT JOIN и делит сумму заказов на count(o.id). У клиента без заказов после LEFT JOIN count(o.id) равен нулю, а деление на ноль в PostgreSQL прерывает весь запрос, поэтому отчёт не отдаёт даже строки с заказами.
+
+  Как исправить. Проверьте, что запрос к представлению падает именно на клиенте id=2 из-за division by zero. Замените делитель на NULLIF(count(o.id), 0) и оберните результат в COALESCE(..., 0), либо считайте средний чек только по клиентам с заказами. После пересоздания представления запрос должен вернуть две строки: средний чек 100 у клиента id=1 и 0 у id=2.
+
+  Как не допустить. Не делите на агрегат без NULLIF, когда выборка может быть пустой; задавайте контракт для пустого знаменателя явно. Добавьте тест на клиента без заказов и проверяйте отчёт целиком, а не только на заполненных данных.
+
+  Полезные команды.
+  SELECT * FROM walrus_jr_zero_orders.avg_order; — воспроизведёт division by zero на клиенте без заказов.
+  SELECT pg_get_viewdef('walrus_jr_zero_orders.avg_order'::regclass, true); — покажет деление на count(o.id) без защиты от нуля.
+  SELECT walrus_jr_zero_orders.report_broken(); — вернёт true, пока представление падает на пустом клиенте.
+  CREATE OR REPLACE VIEW walrus_jr_zero_orders.avg_order AS SELECT c.id, c.name, COALESCE(sum(o.amount)::numeric / NULLIF(count(o.id), 0), 0) AS avg_per_order FROM walrus_jr_zero_orders.customers c LEFT JOIN walrus_jr_zero_orders.orders o ON o.customer_id = c.id GROUP BY c.id, c.name; — вернёт строки для обоих клиентов.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_zero_orders;
+      COMMENT ON SCHEMA walrus_jr_zero_orders IS 'walrus:report-fails-on-zero-orders';
+      CREATE TABLE walrus_jr_zero_orders.customers (id integer PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE walrus_jr_zero_orders.orders (id integer PRIMARY KEY, customer_id integer NOT NULL, amount integer NOT NULL);
+      INSERT INTO walrus_jr_zero_orders.customers VALUES (1, 'Ann'), (2, 'Bob');
+      INSERT INTO walrus_jr_zero_orders.orders VALUES (1, 1, 100);
+      CREATE VIEW walrus_jr_zero_orders.avg_order AS
+        SELECT c.id, c.name, COALESCE(sum(o.amount), 0) / count(o.id) AS avg_per_order
+        FROM walrus_jr_zero_orders.customers c
+        LEFT JOIN walrus_jr_zero_orders.orders o ON o.customer_id = c.id
+        GROUP BY c.id, c.name;
+      CREATE FUNCTION walrus_jr_zero_orders.report_broken() RETURNS boolean LANGUAGE plpgsql AS $f$
+      BEGIN
+        PERFORM * FROM walrus_jr_zero_orders.avg_order;
+        RETURN false;
+      EXCEPTION WHEN division_by_zero THEN
+        RETURN true;
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_jr_zero_orders.report_broken() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Вызовите представление avg_order и посмотрите, на каком клиенте возникает ошибка division by zero."
+- "После LEFT JOIN у клиента без заказов COUNT равен нулю. Защити делитель через NULLIF или исключите пустых клиентов."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_zero_orders.avg_order AS SELECT c.id, c.name, COALESCE(sum(o.amount)::numeric / NULLIF(count(o.id), 0), 0) AS avg_per_order FROM walrus_jr_zero_orders.customers c LEFT JOIN walrus_jr_zero_orders.orders o ON o.customer_id = c.id GROUP BY c.id, c.name;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_zero_orders'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:report-fails-on-zero-orders') THEN
+        DROP FUNCTION IF EXISTS walrus_jr_zero_orders.report_broken();
+        DROP VIEW IF EXISTS walrus_jr_zero_orders.avg_order;
+        DROP TABLE IF EXISTS walrus_jr_zero_orders.orders;
+        DROP TABLE IF EXISTS walrus_jr_zero_orders.customers;
+        DROP SCHEMA walrus_jr_zero_orders;
+      END IF;
+    END;
+    $walrus$;

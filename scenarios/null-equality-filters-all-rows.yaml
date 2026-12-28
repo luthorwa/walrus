@@ -7,7 +7,7 @@ id: 15
 grade: junior
 category: sql-correctness
 title: null-equality-filters-all-rows
-description: "Представление walrus_jr_null.direct_reports возвращает 0 строк, хотя в таблице employees три сотрудника с заполненным manager_id."
+description: "Молодому инженеру было поручено написать представление walrus_jr_null.direct_reports со списком сотрудников из таблицы employees, у которых есть руководитель. Почему-то представление сейчас возвращает 0 строк, хотя в employees есть три сотрудника с заполненным manager_id."
 solution: |
   Почему возникает. Сравнение manager_id = NULL не является проверкой на NULL: в SQL NULL означает «неизвестно», поэтому результат такого сравнения — UNKNOWN, а не TRUE. WHERE оставляет только TRUE, поэтому представление возвращает ноль строк, хотя подходящие сотрудники в таблице есть.
 

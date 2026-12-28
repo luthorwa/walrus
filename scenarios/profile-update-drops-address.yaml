@@ -1,0 +1,70 @@
+# Walrus :: middle SQL, поверхностное объединение jsonb
+
+id: 151
+grade: middle
+category: sql-correctness
+title: profile-update-drops-address
+description: "После обновления города в профиле id=1 таблицы walrus_mid_profile.profiles исчез почтовый индекс address.zip: в поле address остался только city=Kazan, хотя до обновления там были city=Moscow и zip=101000; ожидалось сохранение остальных полей адреса."
+solution: |
+  Почему возникает. Приложение обновляет документ выражением data = data || '{\"address\":{\"city\":\"Kazan\"}}'::jsonb. Оператор jsonb || выполняет объединение только на верхнем уровне: ключ address в правом объекте полностью заменяет существующий объект address, а не сливает его вложенные ключи. Поэтому city обновился, а zip и другие поля вложенного адреса потерялись.
+
+  Как исправить. Проверьте текущее значение data у профиля id=1 и исходное содержимое address. Восстановите утраченное поле (если есть резервная копия или известно значение) и измените обновление на точечное: UPDATE walrus_mid_profile.profiles SET data = jsonb_set(data, '{address,city}', to_jsonb('Kazan'::text), true) WHERE id = 1;. Если приходит произвольный патч адреса, объединяйте вложенный объект отдельно: jsonb_set(data, '{address}', coalesce(data->'address', '{}'::jsonb) || patch->'address', true). После исправления убедитесь, что city изменился, а zip остался на месте.
+
+  Как не допустить. Не используйте jsonb || для частичного обновления вложенных объектов: он перезаписывает ключи верхнего уровня целиком. Для точечных изменений применяйте jsonb_set или jsonb_set_lax, а для глубокого слияния — явную функцию рекурсивного merge либо расширение, реализующее глубокий merge. Покрывайте тестами обновление одного поля вложенного документа с проверкой сохранности соседних полей.
+
+  Полезные команды.
+  SELECT id, data, data->'address'->>'zip' AS zip FROM walrus_mid_profile.profiles WHERE id = 1; — покажет потерю поля zip после обновления.
+  SELECT data || '{\"address\":{\"city\":\"Kazan\"}}'::jsonb FROM walrus_mid_profile.profiles WHERE id = 1; — продемонстрирует замену вложенного объекта целиком.
+  UPDATE walrus_mid_profile.profiles SET data = jsonb_set(data, '{address,city}', to_jsonb('Kazan'::text), true) WHERE id = 1; — обновит только city, сохранив остальные ключи address.
+  SELECT data FROM walrus_mid_profile.profiles WHERE id = 1; — проверит, что city=Kazan и zip на месте.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_profile CASCADE;
+      CREATE SCHEMA walrus_mid_profile;
+      COMMENT ON SCHEMA walrus_mid_profile IS 'walrus:profile-update-drops-address';
+      CREATE TABLE walrus_mid_profile.profiles (
+        id integer PRIMARY KEY,
+        data jsonb NOT NULL
+      );
+      INSERT INTO walrus_mid_profile.profiles VALUES (
+        1,
+        '{"name":"Ann","phone":"+100","address":{"city":"Moscow","zip":"101000"}}'::jsonb
+      );
+      UPDATE walrus_mid_profile.profiles
+      SET data = data || '{"address":{"city":"Kazan"}}'::jsonb
+      WHERE id = 1;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_profile.profiles') IS NULL THEN 0
+      WHEN (SELECT data->'address'->>'city' FROM walrus_mid_profile.profiles WHERE id = 1) = 'Kazan'
+       AND (SELECT data->'address'->>'zip' FROM walrus_mid_profile.profiles WHERE id = 1) IS NULL
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните поле data у профиля id=1 с ожидаемой структурой address и посмотрите, какое выражение использовалось для обновления."
+- "Оператор jsonb || объединяет только верхний уровень и заменяет объект address целиком, а не отдельный ключ city."
+- "Проверочный ремонт: восстановите zip и обновляйте город через jsonb_set(data, '{address,city}', to_jsonb('Kazan'::text), true)."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_profile'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:profile-update-drops-address') THEN
+        DROP SCHEMA walrus_mid_profile CASCADE;
+      END IF;
+    END;
+    $walrus$;

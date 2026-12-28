@@ -1,0 +1,66 @@
+# Walrus :: SQL, границы дневного отчёта зависят от TimeZone сессии
+
+id: 115
+grade: middle
+category: sql-correctness
+title: daily-report-changes-with-client-timezone
+description: "Отчёт walrus_jr_session_tz.daily_report за 1 февраля 2026 по московскому времени в обычной сессии возвращает событие id=2 (23:30 UTC) вместо id=1 (31 января 22:30 UTC), а в сессии с TimeZone Europe/Moscow — правильный id=1; ожидался одинаковый результат."
+solution: |
+  Почему возникает. Выражение created_at::date для timestamptz преобразует момент времени в дату по текущей настройке TimeZone сессии. В UTC событие 31 января 22:30 попадает в 31 января, а 1 февраля 23:30 — в 1 февраля; в Москве те же моменты относятся к 1 и 2 февраля. Поэтому один и тот же отчёт зависит от того, из какой сессии его запустили.
+
+  Как исправить. Зафиксируйте бизнес-зону в самом представлении: сравнивайте timestamptz с границами суток, построенными через AT TIME ZONE 'Europe/Moscow', либо приводите к дате явно: (created_at AT TIME ZONE 'Europe/Moscow')::date = DATE '2026-02-01'. Для диапазона и использования индекса лучше задать created_at >= TIMESTAMP '2026-02-01' AT TIME ZONE 'Europe/Moscow' AND created_at < TIMESTAMP '2026-02-02' AT TIME ZONE 'Europe/Moscow'. После пересоздания отчёт должен вернуть id=1 в любой сессии.
+
+  Как не допустить. Не полагайтесь на TimeZone сессии в представлениях и отчётах: храните моменты в timestamptz и указывайте зону явно. В тестах выполняйте один и тот же запрос под разными TimeZone и проверяйте совпадение результата.
+
+  Полезные команды.
+  SELECT id, created_at, (created_at AT TIME ZONE 'Europe/Moscow') AS moscow_time FROM walrus_jr_session_tz.events ORDER BY id; — покажет, что id=1 относится к 1 февраля по Москве, а id=2 — ко 2 февраля.
+  SELECT id FROM walrus_jr_session_tz.daily_report ORDER BY id; — покажет результат отчёта в текущей сессии.
+  SET TIME ZONE 'Europe/Moscow'; SELECT id FROM walrus_jr_session_tz.daily_report ORDER BY id; RESET TIME ZONE; — сравнит выдачу в московской сессии с обычной.
+  CREATE OR REPLACE VIEW walrus_jr_session_tz.daily_report AS SELECT id FROM walrus_jr_session_tz.events WHERE created_at >= TIMESTAMP '2026-02-01' AT TIME ZONE 'Europe/Moscow' AND created_at < TIMESTAMP '2026-02-02' AT TIME ZONE 'Europe/Moscow'; — зафиксирует московские сутки независимо от TimeZone клиента.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_session_tz;
+      COMMENT ON SCHEMA walrus_jr_session_tz IS 'walrus:daily-report-changes-with-client-timezone';
+      CREATE TABLE walrus_jr_session_tz.events (id integer PRIMARY KEY, created_at timestamptz NOT NULL);
+      INSERT INTO walrus_jr_session_tz.events VALUES
+        (1, TIMESTAMPTZ '2026-01-31 22:30:00+00'),
+        (2, TIMESTAMPTZ '2026-02-01 23:30:00+00');
+      CREATE VIEW walrus_jr_session_tz.daily_report AS
+        SELECT id FROM walrus_jr_session_tz.events WHERE created_at::date = DATE '2026-02-01';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT array_agg(id ORDER BY id) FROM walrus_jr_session_tz.daily_report)
+      IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM walrus_jr_session_tz.events
+        WHERE created_at >= TIMESTAMP '2026-02-01' AT TIME ZONE 'Europe/Moscow'
+          AND created_at < TIMESTAMP '2026-02-02' AT TIME ZONE 'Europe/Moscow')
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните id из daily_report с ожидаемым московским днём и проверьте момент события в Europe/Moscow."
+- "Приведение timestamptz к date использует TimeZone сессии. Зафиксируйте Europe/Moscow явно через AT TIME ZONE."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_session_tz.daily_report AS SELECT id FROM walrus_jr_session_tz.events WHERE created_at >= TIMESTAMP '2026-02-01' AT TIME ZONE 'Europe/Moscow' AND created_at < TIMESTAMP '2026-02-02' AT TIME ZONE 'Europe/Moscow';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_session_tz'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:daily-report-changes-with-client-timezone') THEN
+        DROP VIEW IF EXISTS walrus_jr_session_tz.daily_report;
+        DROP TABLE IF EXISTS walrus_jr_session_tz.events;
+        DROP SCHEMA walrus_jr_session_tz;
+      END IF;
+    END;
+    $walrus$;

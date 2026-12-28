@@ -1,0 +1,93 @@
+# Walrus :: middle OPS, роль исключена из сбора pg_stat_statements
+
+id: 170
+grade: middle
+category: ops-incident
+title: application-queries-missing-from-statistics
+description: "После выполнения запроса приложения под ролью walrus_mid_stats_app в pg_stat_statements нет записи с псевдонимом walrus_mid_stats_probe, хотя запросы под postgres там появляются и расширение загружено; ожидалось, что статистика по запросам роли будет собираться."
+solution: |
+  Почему возникает. Для роли walrus_mid_stats_app задана настройка уровня роли pg_stat_statements.track = 'none'. При входе под этой ролью PostgreSQL применяет её к сессии, и модуль pg_stat_statements перестаёт записывать запросы, выполненные в таком соединении. Глобальный параметр при этом остаётся обычным, расширение загружено, поэтому запросы других ролей видны, а запросы приложения отсутствуют.
+
+  Как исправить. Проверьте настройки роли: SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_mid_stats_app'; и убедитесь, что в новом подключении под ролью SELECT current_setting('pg_stat_statements.track') возвращает none. Сбросьте переопределение: ALTER ROLE walrus_mid_stats_app RESET pg_stat_statements.track;. После этого откройте новое соединение под ролью, выполните характерный запрос и найдите его в pg_stat_statements. Уже открытые сессии могли сохранить старое значение, поэтому их нужно переподключить.
+
+  Как не допустить. Ограничивайте изменения настроек ролей и проверяйте pg_roles.rolconfig или pg_db_role_setting при аудите. Если нужно исключить из статистики служебные или шумные роли, делайте это осознанно и документируйте, а для прикладных ролей добавляйте тест, что их запросы появляются в pg_stat_statements. Помните, что настройка действует только на новые сессии, и после сброса проверяйте именно новое подключение.
+
+  Полезные команды.
+  SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_mid_stats_app'; — покажет переопределение pg_stat_statements.track.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_stats_app -d postgres -c 'SELECT count(*) AS walrus_mid_stats_probe FROM walrus_mid_query_stats.jobs'; — выполнит запрос под ролью приложения.
+  SELECT query, calls FROM pg_stat_statements WHERE query LIKE '%walrus_mid_stats_probe%'; — покажет, попал ли запрос в статистику.
+  ALTER ROLE walrus_mid_stats_app RESET pg_stat_statements.track; — вернёт сбор статистики для новых сессий роли.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_stats_app';
+    DROP SCHEMA IF EXISTS walrus_mid_query_stats CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_stats_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_stats_app';
+        EXECUTE 'DROP ROLE walrus_mid_stats_app';
+      END IF;
+    END
+    $do$;
+    CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+    CREATE ROLE walrus_mid_stats_app LOGIN PASSWORD 'walrus';
+    ALTER ROLE walrus_mid_stats_app SET pg_stat_statements.track = 'none';
+    CREATE SCHEMA walrus_mid_query_stats;
+    COMMENT ON SCHEMA walrus_mid_query_stats IS 'walrus:application-queries-missing-from-statistics';
+    CREATE TABLE walrus_mid_query_stats.jobs (
+      id integer PRIMARY KEY,
+      payload text NOT NULL
+    );
+    INSERT INTO walrus_mid_query_stats.jobs VALUES (1, 'build'), (2, 'deploy');
+    GRANT USAGE ON SCHEMA walrus_mid_query_stats TO walrus_mid_stats_app;
+    GRANT SELECT ON walrus_mid_query_stats.jobs TO walrus_mid_stats_app;
+    SELECT pg_stat_statements_reset();
+    SQL
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    exists=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_roles WHERE rolname = 'walrus_mid_stats_app'\"" 2>/dev/null || true)
+    if [ "$exists" != "1" ]; then
+      echo false
+      exit 0
+    fi
+    PGPASSWORD=walrus psql -X -q -w -h 127.0.0.1 -U walrus_mid_stats_app -d postgres \
+      -c 'SELECT count(*) AS walrus_mid_stats_probe FROM walrus_mid_query_stats.jobs' >/dev/null 2>&1 || true
+    count=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_stat_statements WHERE query LIKE '%walrus_mid_stats_probe%'\"" 2>/dev/null || true)
+    if [ "${count:-0}" = "0" ]; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Выполните характерный SELECT под ролью walrus_mid_stats_app и поищите его в pg_stat_statements; сравните с запросом под postgres."
+- "Для роли в pg_roles.rolconfig задано переопределение pg_stat_statements.track, из-за которого её запросы не попадают в статистику."
+- "Проверочный ремонт: ALTER ROLE walrus_mid_stats_app RESET pg_stat_statements.track; затем выполните запрос под ролью в новом подключении и проверьте pg_stat_statements."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_stats_app';
+    DROP SCHEMA IF EXISTS walrus_mid_query_stats CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_stats_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_stats_app';
+        EXECUTE 'DROP ROLE walrus_mid_stats_app';
+      END IF;
+    END
+    $do$;
+    SQL
+    su postgres -c "psql -X -q -d postgres -c 'SELECT pg_stat_statements_reset()'" 2>/dev/null || true

@@ -1,0 +1,98 @@
+# Walrus :: middle OPS, восстановление дампа падает на отсутствующей роли-владельце
+
+id: 139
+grade: middle
+category: ops-incident
+title: restore-fails-missing-owner-role
+description: "Восстановление дампа /var/lib/postgresql/walrus_jr_owner_restore/backup.dump в базу walrus_jr_restore_target через pg_restore завершилось с кодом 1 и ошибкой role \"walrus_jr_restore_owner\" does not exist в restore.log, хотя таблица walrus_jr_restore.orders и две строки в ней созданы; ожидалось восстановление без ошибок."
+solution: |
+  Почему возникает. Дамп в custom-формате содержит не только CREATE TABLE и INSERT, но и команды смены владельца объектов, потому что исходная таблица принадлежала роли walrus_jr_restore_owner. К моменту восстановления этой роли в целевом кластере уже нет. pg_restore по умолчанию продолжает выполнение после ошибок, поэтому он создаёт схему, таблицу и данные, затем на записи TOC с ALTER TABLE ... OWNER TO получает ERROR: role "walrus_jr_restore_owner" does not exist, пишет предупреждение об игнорированной ошибке и возвращает код 1.
+
+  Как исправить. Посмотрите restore.log и список объектов дампа через pg_restore -l; проверьте наличие роли в целевом кластере. Если роль не нужна, пересоздайте цель начисто и восстановите дамп без смены владельца и ACL: DROP DATABASE IF EXISTS walrus_jr_restore_target WITH (FORCE); CREATE DATABASE walrus_jr_restore_target; pg_restore --no-owner --no-acl -d walrus_jr_restore_target /var/lib/postgresql/walrus_jr_owner_restore/backup.dump > /var/lib/postgresql/walrus_jr_owner_restore/restore.log 2>&1. Код возврата должен стать 0, журнал пустым, а таблица walrus_jr_restore.orders — содержать две строки. Если владелец должен сохраниться, создайте роль до восстановления или назначьте владельца после него командой ALTER TABLE ... OWNER TO.
+
+  Как не допустить. Проверяйте перед восстановлением, что все роли-владельцы из дампа существуют на целевом кластере, либо осознанно используйте --no-owner/--no-acl при переносе между кластерами. Всегда проверяйте код возврата pg_restore и полный лог, а для критичных восстановлений используйте --exit-on-error или --single-transaction, чтобы не получить частично восстановленную базу. Регулярно проводите учебные restore в отдельную базу и сверяйте строки и владельцев.
+
+  Полезные команды.
+  pg_restore -l /var/lib/postgresql/walrus_jr_owner_restore/backup.dump — покажет TOC дампа, включая TABLE и владельца объектов.
+  SELECT rolname FROM pg_roles WHERE rolname = 'walrus_jr_restore_owner'; — проверит, существует ли роль-владелец в целевом кластере.
+  pg_restore --no-owner --no-acl -d walrus_jr_restore_target /var/lib/postgresql/walrus_jr_owner_restore/backup.dump — восстановит объекты без команд смены владельца и выдачи прав.
+  SELECT count(*) FROM walrus_jr_restore.orders; — после успешного восстановления должен вернуть 2.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    rm -rf /var/lib/postgresql/walrus_jr_owner_restore
+    mkdir -p /var/lib/postgresql/walrus_jr_owner_restore
+    chown postgres:postgres /var/lib/postgresql/walrus_jr_owner_restore
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE datname IN ('walrus_jr_restore_src', 'walrus_jr_restore_target')
+         OR usename = 'walrus_jr_restore_owner';
+    DROP DATABASE IF EXISTS walrus_jr_restore_target WITH (FORCE);
+    DROP DATABASE IF EXISTS walrus_jr_restore_src WITH (FORCE);
+    DROP ROLE IF EXISTS walrus_jr_restore_owner;
+    CREATE ROLE walrus_jr_restore_owner NOLOGIN;
+    CREATE DATABASE walrus_jr_restore_src;
+    SQL
+    su postgres -c 'psql -X -q -d walrus_jr_restore_src -v ON_ERROR_STOP=1' <<'SQL'
+    CREATE SCHEMA walrus_jr_restore;
+    CREATE TABLE walrus_jr_restore.orders (id integer PRIMARY KEY, customer text NOT NULL);
+    INSERT INTO walrus_jr_restore.orders VALUES (1, 'Ann'), (2, 'Bob');
+    ALTER TABLE walrus_jr_restore.orders OWNER TO walrus_jr_restore_owner;
+    SQL
+    su postgres -c 'pg_dump -Fc -d walrus_jr_restore_src -f /var/lib/postgresql/walrus_jr_owner_restore/backup.dump'
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP DATABASE walrus_jr_restore_src;
+    DROP ROLE walrus_jr_restore_owner;
+    CREATE DATABASE walrus_jr_restore_target;
+    SQL
+    su postgres -c 'pg_restore -v -d walrus_jr_restore_target /var/lib/postgresql/walrus_jr_owner_restore/backup.dump > /var/lib/postgresql/walrus_jr_owner_restore/restore.log 2>&1 || true'
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    log=/var/lib/postgresql/walrus_jr_owner_restore/restore.log
+    if grep -q 'role "walrus_jr_restore_owner" does not exist' "$log" 2>/dev/null; then
+      echo true
+      exit 0
+    fi
+    count=$(su postgres -c "psql -X -At -d walrus_jr_restore_target -c 'SELECT count(*) FROM walrus_jr_restore.orders'" 2>/dev/null || true)
+    errors=$(grep -c 'error:' "$log" 2>/dev/null || true)
+    if [ "$count" = "2" ] && [ "${errors:-1}" = "0" ]; then
+      echo false
+    else
+      echo true
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите restore.log и список объектов дампа: pg_restore -l /var/lib/postgresql/walrus_jr_owner_restore/backup.dump."
+- "pg_restore создал таблицу и строки, но споткнулся на смене владельца: роли walrus_jr_restore_owner в кластере уже нет."
+- "Проверочный ремонт: пересоздайте базу walrus_jr_restore_target и выполните pg_restore --no-owner --no-acl -d walrus_jr_restore_target /var/lib/postgresql/walrus_jr_owner_restore/backup.dump > /var/lib/postgresql/walrus_jr_owner_restore/restore.log 2>&1."
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_owner_restore
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_owner_restore
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_owner_restore
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE datname IN ('walrus_jr_restore_src', 'walrus_jr_restore_target')
+         OR usename = 'walrus_jr_restore_owner';
+    DROP DATABASE IF EXISTS walrus_jr_restore_target WITH (FORCE);
+    DROP DATABASE IF EXISTS walrus_jr_restore_src WITH (FORCE);
+    DROP ROLE IF EXISTS walrus_jr_restore_owner;
+    SQL

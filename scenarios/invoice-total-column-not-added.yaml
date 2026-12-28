@@ -1,0 +1,83 @@
+# Walrus :: middle SQL, generated-колонка ссылается на generated-колонку
+
+id: 158
+grade: middle
+category: sql-correctness
+title: invoice-total-column-not-added
+description: "Миграция, добавляющая столбец total_cents в таблицу walrus_mid_invoice.invoices, падает с ошибкой cannot use generated column \"tax_cents\" in column generation expression; столбца total_cents в таблице нет, хотя ожидалась итоговая сумма 1200 для счёта id=1."
+solution: |
+  Почему возникает. В таблице invoices уже есть сгенерированный столбец tax_cents с выражением на основе subtotal_cents. Миграция пытается добавить ещё один сгенерированный столбец total_cents, выражение которого ссылается на tax_cents. PostgreSQL запрещает использовать одну generated-колонку внутри выражения другой generated-колонки, потому что порядок и зависимости вычислений должны быть однозначными, поэтому ALTER TABLE отклоняется.
+
+  Как исправить. Посмотрите список столбцов и их атрибуты в pg_attribute (attgenerated), а также ошибку миграции. Перепишите выражение total_cents через базовые столбцы: ALTER TABLE walrus_mid_invoice.invoices ADD COLUMN total_cents integer GENERATED ALWAYS AS (subtotal_cents + (subtotal_cents * 20 + 50) / 100) STORED;. После этого проверьте SELECT id, subtotal_cents, tax_cents, total_cents FROM walrus_mid_invoice.invoices; — для id=1 должно получиться 1000, 200, 1200. Если формула налога может меняться, вынесите её в immutable-функцию или используйте обычный столбец с триггером.
+
+  Как не допустить. Не стройте цепочки generated-колонок друг на друге: PostgreSQL их не поддерживает. Для сложных вычислений используйте представления, обычные столбцы с триггерами или одну generated-колонку, которая считает итог из базовых полей. Проверяйте миграции на чистой базе и добавляйте тест, который вставляет счёт и сверяет все вычисляемые суммы.
+
+  Полезные команды.
+  SELECT attname, attgenerated, pg_get_expr(adbin, adrelid) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = 'walrus_mid_invoice.invoices'::regclass AND a.attnum > 0 AND NOT a.attisdropped; — покажет tax_cents как generated-колонку и её выражение.
+  ALTER TABLE walrus_mid_invoice.invoices ADD COLUMN total_cents integer GENERATED ALWAYS AS (subtotal_cents + (subtotal_cents * 20 + 50) / 100) STORED; — добавит итог, вычисляемый только из обычных столбцов.
+  SELECT id, subtotal_cents, tax_cents, total_cents FROM walrus_mid_invoice.invoices; — проверит итоговую сумму 1200.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_invoice CASCADE;
+      CREATE SCHEMA walrus_mid_invoice;
+      COMMENT ON SCHEMA walrus_mid_invoice IS 'walrus:invoice-total-column-not-added';
+      CREATE TABLE walrus_mid_invoice.invoices (
+        id integer PRIMARY KEY,
+        subtotal_cents integer NOT NULL,
+        tax_cents integer GENERATED ALWAYS AS ((subtotal_cents * 20 + 50) / 100) STORED
+      );
+      INSERT INTO walrus_mid_invoice.invoices (id, subtotal_cents) VALUES (1, 1000);
+      BEGIN
+        ALTER TABLE walrus_mid_invoice.invoices
+          ADD COLUMN total_cents integer
+          GENERATED ALWAYS AS (subtotal_cents + tax_cents) STORED;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
+    END;
+    $walrus$;
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_invoice.invoices') IS NOT NULL\"" 2>/dev/null || true)
+    if [ "$present" != "t" ]; then
+      echo false
+      exit 0
+    fi
+    col=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_attribute WHERE attrelid = 'walrus_mid_invoice.invoices'::regclass AND attname = 'total_cents' AND NOT attisdropped\"" 2>/dev/null || true)
+    if [ "$col" != "1" ]; then
+      echo true
+      exit 0
+    fi
+    value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT total_cents FROM walrus_mid_invoice.invoices WHERE id = 1\"" 2>/dev/null || true)
+    if [ "$value" = "1200" ]; then
+      echo false
+    else
+      echo true
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите столбцы invoices и их атрибуты в pg_attribute/pg_attrdef, а также воспроизведите ошибку добавления total_cents."
+- "Generated-колонка не может ссылаться на другую generated-колонку, поэтому выражение total_cents нужно переписать через обычные поля."
+- "Проверочный ремонт: ALTER TABLE walrus_mid_invoice.invoices ADD COLUMN total_cents integer GENERATED ALWAYS AS (subtotal_cents + (subtotal_cents * 20 + 50) / 100) STORED;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_invoice'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:invoice-total-column-not-added') THEN
+        DROP SCHEMA walrus_mid_invoice CASCADE;
+      END IF;
+    END;
+    $walrus$;

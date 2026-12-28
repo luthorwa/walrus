@@ -1,0 +1,120 @@
+# Walrus :: middle OPS, lock_timeout на уровне роли
+
+id: 178
+grade: middle
+category: ops-incident
+title: checkout-update-cancelled-by-lock-timeout
+description: "Во время оформления заказа UPDATE остатка в walrus_mid_checkout.inventory под ролью walrus_mid_checkout_app завершается ошибкой canceling statement due to lock timeout, хотя statement_timeout для приложения не задан и параллельная блокировка длится около секунды; в walrus_mid_checkout.incident_log сохранён этот сбой. Ожидалось, что UPDATE дождётся освобождения строки."
+solution: |
+  Почему возникает. Для роли walrus_mid_checkout_app задана настройка уровня роли lock_timeout = '200ms'. Она ограничивает не общее время запроса, а только ожидание блокировки. Когда заказ обновляет строку inventory, которую другая транзакция удерживает около секунды, приложение получает canceling statement due to lock timeout через 200 мс, хотя statement_timeout не установлен и запрос мог бы дождаться освобождения строки.
+
+  Как исправить. Проверьте настройки роли и действующее значение в новом соединении: SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_mid_checkout_app'; и SHOW lock_timeout; под ролью. Сбросьте переопределение: ALTER ROLE walrus_mid_checkout_app RESET lock_timeout; (или задайте осознанное значение, достаточное для нормальных блокировок). После этого новые сессии роли будут ждать блокировку по умолчанию; старые подключения нужно переподключить. Убедитесь, что UPDATE под ролью при короткой параллельной блокировке дожидается коммита и завершается успешно.
+
+  Как не допустить. Не задавайте жёсткий lock_timeout прикладным ролям без анализа времени удержания блокировок и без ретраев в приложении. Если ограничение нужно, выбирайте значение по данным мониторинга блокировок и обрабатывайте ошибку SQLSTATE 55P03 (lock_not_available) повтором. Отделяйте lock_timeout от statement_timeout и проверяйте pg_roles.rolconfig при аудите миграций и настроек ролей.
+
+  Полезные команды.
+  SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_mid_checkout_app'; — покажет переопределение lock_timeout у роли.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_checkout_app -d postgres -c 'SHOW lock_timeout;' — покажет 200ms в новом соединении роли.
+  SELECT error FROM walrus_mid_checkout.incident_log ORDER BY id DESC LIMIT 1; — покажет сохранённый контекст сбоя оформления заказа.
+  ALTER ROLE walrus_mid_checkout_app RESET lock_timeout; — вернёт наследование значения по умолчанию (0, ждать блокировку).
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_checkout_app';
+    DROP SCHEMA IF EXISTS walrus_mid_checkout CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_checkout_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_checkout_app';
+        EXECUTE 'DROP ROLE walrus_mid_checkout_app';
+      END IF;
+    END
+    $do$;
+    CREATE ROLE walrus_mid_checkout_app LOGIN PASSWORD 'walrus';
+    ALTER ROLE walrus_mid_checkout_app SET lock_timeout = '200ms';
+    CREATE SCHEMA walrus_mid_checkout;
+    COMMENT ON SCHEMA walrus_mid_checkout IS 'walrus:checkout-update-cancelled-by-lock-timeout';
+    CREATE TABLE walrus_mid_checkout.inventory (
+      id integer PRIMARY KEY,
+      sku text NOT NULL,
+      quantity integer NOT NULL
+    );
+    INSERT INTO walrus_mid_checkout.inventory VALUES (1, 'desk-lamp', 5);
+    CREATE TABLE walrus_mid_checkout.incident_log (
+      id serial PRIMARY KEY,
+      operation text NOT NULL,
+      exit_code integer NOT NULL,
+      error text NOT NULL
+    );
+    GRANT USAGE ON SCHEMA walrus_mid_checkout TO walrus_mid_checkout_app;
+    GRANT SELECT, UPDATE ON walrus_mid_checkout.inventory TO walrus_mid_checkout_app;
+    SQL
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -c \"BEGIN; SELECT 1 FROM walrus_mid_checkout.inventory WHERE id = 1 FOR UPDATE; SELECT pg_sleep(1.2); COMMIT;\"" >/dev/null 2>&1 &
+    holder=$!
+    sleep 0.3
+    set +e
+    out=$(PGOPTIONS='-c statement_timeout=3000' PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 \
+      -U walrus_mid_checkout_app -d postgres \
+      -c 'UPDATE walrus_mid_checkout.inventory SET quantity = quantity WHERE id = 1' 2>&1)
+    rc=$?
+    wait "$holder" 2>/dev/null || true
+    set -e
+    output_b64=$(printf '%s' "$out" | base64 | tr -d '\n')
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -v rc=\"$rc\" -v output_b64=\"$output_b64\"" <<'SQL'
+    INSERT INTO walrus_mid_checkout.incident_log (operation, exit_code, error)
+    VALUES ('checkout-update', CAST(:'rc' AS integer),
+            convert_from(decode(:'output_b64', 'base64'), 'UTF8'));
+    SQL
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    exists=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_roles WHERE rolname = 'walrus_mid_checkout_app'\"" 2>/dev/null || true)
+    if [ "$exists" != "1" ]; then
+      echo false
+      exit 0
+    fi
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -c \"BEGIN; SELECT 1 FROM walrus_mid_checkout.inventory WHERE id = 1 FOR UPDATE; SELECT pg_sleep(1.2); COMMIT;\"" >/dev/null 2>&1 &
+    holder=$!
+    sleep 0.3
+    set +e
+    out=$(PGOPTIONS='-c statement_timeout=3000' PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 \
+      -U walrus_mid_checkout_app -d postgres \
+      -c 'UPDATE walrus_mid_checkout.inventory SET quantity = quantity WHERE id = 1' 2>&1)
+    rc=$?
+    wait "$holder" 2>/dev/null || true
+    set -e
+    if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'canceling statement due to lock timeout'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Воспроизведите UPDATE строки inventory под ролью walrus_mid_checkout_app при параллельной блокировке и проверьте pg_roles.rolconfig и SHOW lock_timeout в новом подключении."
+- "У роли задан lock_timeout = 200ms: запрос отменяется по ожиданию блокировки, хотя statement_timeout не установлен."
+- "Проверочный ремонт: ALTER ROLE walrus_mid_checkout_app RESET lock_timeout; затем переподключитесь под ролью и повторите UPDATE при короткой параллельной блокировке — он должен дождаться коммита."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_checkout_app';
+    DROP SCHEMA IF EXISTS walrus_mid_checkout CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_checkout_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_checkout_app';
+        EXECUTE 'DROP ROLE walrus_mid_checkout_app';
+      END IF;
+    END
+    $do$;
+    SQL

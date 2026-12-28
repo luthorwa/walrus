@@ -1,0 +1,61 @@
+# Walrus :: junior SQL, NULLS FIRST при ORDER BY DESC
+
+id: 109
+grade: junior
+category: sql-correctness
+title: top-report-ranks-empty-values-first
+description: "В топ-3 walrus_jr_top_null.top_products первой строкой идёт товар id=3 с пустым score, а товар id=1 со score 90 только второй; ожидалось, что строки со значениями будут выше пустых."
+solution: |
+  Почему возникает. PostgreSQL при сортировке по DESC по умолчанию считает NULL большим значением и ставит их первыми (NULLS FIRST). В представлении нет явного указания позиции NULL, поэтому пустой score оказывается на вершине топа и вытесняет реальные значения.
+
+  Как исправить. Проверьте, что запрос к top_products начинается со строки с score IS NULL. Добавьте в сортировку NULLS LAST и дополнительный ключ id для стабильного порядка при равенстве score. После пересоздания представления первым должен идти товар id=1 (90), вторым id=2 (70), а пустой score — последним.
+
+  Как не допустить. Для рейтингов и топов всегда задавайте правило для NULL явно: NULLS LAST при DESC и NULLS FIRST при ASC, если пустые значения должны быть внизу. Добавьте тест с NULL среди сортируемых значений и проверяйте порядок, а не только количество строк.
+
+  Полезные команды.
+  SELECT id, name, score FROM walrus_jr_top_null.top_products; — покажет пустой score первой строкой.
+  SELECT pg_get_viewdef('walrus_jr_top_null.top_products'::regclass, true); — покажет ORDER BY score DESC без NULLS LAST.
+  CREATE OR REPLACE VIEW walrus_jr_top_null.top_products AS SELECT id, name, score FROM walrus_jr_top_null.products ORDER BY score DESC NULLS LAST, id LIMIT 3; — поставит товар со score 90 первым.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_top_null;
+      COMMENT ON SCHEMA walrus_jr_top_null IS 'walrus:top-report-ranks-empty-values-first';
+      CREATE TABLE walrus_jr_top_null.products (id integer PRIMARY KEY, name text NOT NULL, score integer);
+      INSERT INTO walrus_jr_top_null.products VALUES (1, 'alpha', 90), (2, 'beta', 70), (3, 'gamma', NULL);
+      CREATE VIEW walrus_jr_top_null.top_products AS
+        SELECT id, name, score FROM walrus_jr_top_null.products ORDER BY score DESC LIMIT 3;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT array_agg(id) FROM walrus_jr_top_null.top_products)
+      IS DISTINCT FROM (SELECT array_agg(id ORDER BY score DESC NULLS LAST, id) FROM walrus_jr_top_null.products)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите порядок строк в top_products и значения score."
+- "При ORDER BY DESC PostgreSQL по умолчанию ставит NULL первыми; укажите NULLS LAST."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_top_null.top_products AS SELECT id, name, score FROM walrus_jr_top_null.products ORDER BY score DESC NULLS LAST, id LIMIT 3;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_top_null'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:top-report-ranks-empty-values-first') THEN
+        DROP VIEW IF EXISTS walrus_jr_top_null.top_products;
+        DROP TABLE IF EXISTS walrus_jr_top_null.products;
+        DROP SCHEMA walrus_jr_top_null;
+      END IF;
+    END;
+    $walrus$;

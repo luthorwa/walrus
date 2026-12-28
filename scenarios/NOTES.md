@@ -408,3 +408,141 @@ runbook и не вредит идемпотентному повтору.
   поэтому зависимые действия (создание таблиц/функций, ожидание значения
   параметра, `pg_basebackup`) выполняются в том же shell-шаге после ожидания
   `pg_is_in_recovery() = false` и нужного значения `current_setting(...)`.
+
+## 9. Новые SQL- и OPS-сценарии (id 106–142)
+
+Добавлено 37 сценариев: 26 SQL (`sql-correctness`) и 11 OPS (`ops-incident`).
+ID 106–121 и 123–130, 134, 140 — SQL-ловушки с объектами `walrus_jr_*`,
+удаляемыми в `resolve`; 122, 131–133, 135–139, 141–142 — живые OPS-инциденты.
+Новые сценарии не дублируют существующие: механизмы проверены на стенде и
+сведены в таблицу ниже.
+
+| id | title | механизм/проверка на стенде |
+|---|---|---|
+| 106 | `empty-month-total-shows-null` | `sum()` по пустой выборке возвращает `NULL`; нужен `coalesce(sum(...), 0)` |
+| 107 | `report-fails-on-zero-orders` | деление на `count(*) = 0` даёт division by zero; нужен `NULLIF`/`CASE` |
+| 108 | `archived-rows-return-to-report` | приоритет `AND` над `OR` без скобок пропускает `archived=true` при `status='active'` |
+| 109 | `top-report-ranks-empty-values-first` | `ORDER BY NULLS FIRST` в представлении ставит пустые значения наверх (`DESC` по умолчанию и так даёт `NULLS FIRST`) |
+| 110 | `exact-like-search-misses-code` | регистрозависимый `LIKE '%abc%'` не находит `ABC`; нужен `ILIKE` или нормализация |
+| 111 | `search-for-percent-returns-extra-rows` | `%` и `_` в шаблоне `LIKE` — метасимволы; нужен `ESCAPE` |
+| 112 | `table-not-found-after-quoted-migration` | `CREATE TABLE "Orders"` требует кавычки в запросах, иначе `relation "orders" does not exist` |
+| 113 | `duplicate-emails-differ-by-case` | обычный `UNIQUE` различает `Ann@x` и `ann@x`; нужен `citext`/уникальный индекс по `lower(email)` |
+| 114 | `monthly-charge-slips-to-28th` | арифметика дат с `+ interval '1 month'` от 31-го числа уходит на 28/30-е; нужен расчёт через первый день месяца |
+| 115 | `daily-report-changes-with-client-timezone` | группировка по `created_at::date` зависит от `TimeZone` сессии; нужен явный `AT TIME ZONE`/UTC |
+| 116 | `null-amount-passes-positive-check` | `CHECK (amount > 0)` пропускает `NULL`; нужен `NOT NULL` или `CHECK (amount IS NOT NULL AND amount > 0)` |
+| 117 | `money-total-shows-extra-decimals` | агрегат `numeric` сохраняет масштаб слагаемых; округляйте `round(...::numeric, 2)` или используйте `money`-контракт |
+| 118 | `transfer-leaves-balances-unbalanced` | два `UPDATE` без общей транзакции/проверки суммы оставляют дисбаланс; нужна атомарная транзакция |
+| 119 | `invoice-numbers-have-gaps` | обычная sequence выдаёт номера с пропусками при rollback/конфликтах; для непрерывной нумерации нужен счётчик под блокировкой |
+| 120 | `one-bad-row-rolls-back-entire-import` | один `INSERT ... SELECT` атомарен: duplicate key на строке откатывает весь импорт; нужен `ON CONFLICT`/фильтрация |
+| 121 | `vacuum-fails-inside-migration-transaction` | `VACUUM` нельзя выполнять в транзакции/функции: `VACUUM cannot run inside a transaction block` |
+| 122 | `database-drop-blocked-by-session` | `DROP DATABASE` при активной сессии падает `database is being accessed by other users`; нужен `WITH (FORCE)` или завершение сессии |
+| 123 | `archive-update-touches-all-rows` | триггер `BEFORE UPDATE`/`UPDATE` без условия меняет все строки и плодит dead tuples; нужно условие `WHERE` |
+| 124 | `daily-report-scans-full-table` | запрос без подходящего индекса или с функцией над колонкой идёт `Seq Scan`; нужен индекс/переписанное условие |
+| 125 | `report-filters-by-second-index-column` | фильтр только по второму столбцу составного индекса не использует индекс; нужен отдельный индекс |
+| 126 | `contains-search-scans-full-table` | `LIKE '%...%'`/`position()` не использует btree; нужен `pg_trgm` GIN или полнотекстовый поиск |
+| 127 | `table-select-denied-for-schema` | `GRANT SELECT ON TABLE` не даёт `USAGE` на схему; нужен `GRANT USAGE ON SCHEMA` |
+| 128 | `insert-denied-for-sequence` | `GRANT INSERT ON TABLE` не даёт прав на `serial`/`identity` sequence; нужен `GRANT USAGE, SELECT ON SEQUENCE` |
+| 129 | `two-queries-see-different-totals` | два `SELECT` в `READ COMMITTED` видят разные снимки; нужна одна транзакция `REPEATABLE READ`/один запрос |
+| 130 | `migration-cannot-alter-table` | `GRANT ALL ON TABLE` не делает роль владельцем: `ALTER TABLE` требует `OWNER`; нужен владелец или владелец схемы |
+| 131 | `login-fails-with-correct-password` | истёкший `VALID UNTIL` даёт `password authentication failed` при верном пароле; нужно продлить срок роли |
+| 132 | `login-succeeds-database-access-denied` | вход в сервер проходит, но `REVOKE CONNECT ON DATABASE` не даёт подключиться; нужен `GRANT CONNECT` |
+| 133 | `remote-login-rejected-local-works` | правило `pg_hba.conf` пускает unix-сокет, но отклоняет `127.0.0.1`; нужна строка `host` для нужной сети/роли и reload |
+| 134 | `extension-install-permission-denied` | `CREATE EXTENSION` требует суперпользователя/доверенного расширения, прав на схему и базу недостаточно |
+| 135 | `slow-queries-missing-from-logs` | `ALTER SYSTEM SET log_min_duration_statement='-1'` отключает логирование медленных запросов; сервер пишет в stderr (`docker logs walrus-pgN`), базовое значение 500ms из `postgresql.conf` перекрыто |
+| 136 | `pg-stat-statements-not-loaded` | `ALTER SYSTEM SET shared_preload_libraries='pg_prewarm'` + рестарт primary: расширение `pg_stat_statements` установлено, но запрос падает `pg_stat_statements must be loaded via shared_preload_libraries`. `pg_reload_conf()` только выставляет `pending_restart`; после `RESET` + рестарта снова `pg_stat_statements` |
+| 137 | `backup-file-empty-after-pipeline` | пайплайн `pg_dump -d missing_db \| gzip > dump.sql.gz` без `pipefail` возвращает 0 `gzip`, скрипт пишет `ok`, а gzip-поток пуст; нужен `set -euo pipefail`/проверка кода `pg_dump` |
+| 138 | `restore-duplicates-rows-into-existing-db` | `pg_dump --data-only --inserts` с явными `INSERT` применён к уже заполненной таблице: дубли; нужен `DROP/TRUNCATE` цели или дамп в пустую БД |
+| 139 | `restore-fails-missing-owner-role` | custom-дамп содержит `ALTER TABLE ... OWNER TO`; после `DROP ROLE` `pg_restore -v` создаёт таблицу и данные, но пишет `role "..." does not exist` и возвращает 1; `--no-owner --no-acl` в чистую БД даёт код 0 |
+| 140 | `csv-import-header-or-delimiter-wrong` | `COPY ... WITH (FORMAT csv, HEADER true, DELIMITER ';')` на файле без заголовка молча съедает первую строку данных `order_id=1`; импортируются только 2 и 3, лог пуст |
+| 141 | `deleted-rows-do-not-free-disk` | 40000 строк (~23 MB) → `DELETE` 90% → `VACUUM (ANALYZE)` оставляет `pg_total_relation_size` ~23 MB при 4000 живых строках; `VACUUM FULL` сжимает до ~2.4 MB |
+| 142 | `archive-command-fails-wal-fills` | `archive_mode=on`, `archive_command='cp %p <dir>/%f'`, каталог архива `root:root 700`: `failed_count` растёт, `last_failed_wal` заполнен, файлы `.ready` остаются, архив пуст; после `chown postgres` и `pg_switch_wal()` WAL уходят в архив |
+
+Наблюдения по инструментам:
+
+- `pg_dump -X` и `pg_restore -X` в PostgreSQL 16 не поддерживаются (ошибка
+  недопустимого параметра); используйте `pg_dump -Fc`/`pg_restore -v` без `-X`.
+  `psql -X` валиден.
+- В `pg_stat_statements` проверка загруженности библиотеки даёт ошибку
+  `pg_stat_statements must be loaded via shared_preload_libraries`; полезно
+  смотреть `SELECT name, setting, source, pending_restart FROM pg_settings WHERE
+  name='shared_preload_libraries'` на всех узлах.
+- После рестарта primary через Patroni не делайте следующий шаг сразу с
+  `target: primary`: в момент перехода лидера может не быть, и движок вернёт
+  `node not found: не найден primary`. Объединяйте рестарт primary, ожидание
+  `pg_is_in_recovery()=false`, рестарт реплик и проверку streaming в один
+  shell-шаг (см. resolve id 136).
+- `archive_mode` и `shared_preload_libraries` применяются только рестартом
+  postmaster; `ALTER SYSTEM RESET` + `pg_reload_conf()` лишь выставляет
+  `pending_restart`.
+- `pg_restore` без `--exit-on-error` продолжает восстанавливать после ошибок,
+  но возвращает код 1 и пишет предупреждение `errors ignored on restore`;
+  детектор id 139 проверяет и текст ошибки роли, и наличие двух строк/чистый лог.
+- `auto_explain`/`pg_prewarm` есть на стенде, но `pg_prewarm` не установлен
+  расширением; для id 136 выбран `pg_prewarm` как безопасная замена
+  `shared_preload_libraries`, чтобы не ломать старт пустым значением.
+- `log_destination=stderr`, `logging_collector=off`: записи о медленных
+  запросах id 135 видны в `docker logs walrus-pgN` после `pg_reload_conf`.
+
+## 10. Новые SQL- и OPS-сценарии (id 143–179)
+
+Добавлено ещё 37 сценариев того же уровня `middle`: 26 SQL (`sql-correctness`)
+и 11 OPS (`ops-incident`). SQL-ловушки используют отдельные схемы
+`walrus_mid_*`, удаляемые в `resolve`; OPS-сценарии настраивают параметры ролей,
+баз, глобальные GUC, RLS-представление, пароль роли и лимиты подключений.
+Механизмы не пересекаются с id 1–142.
+
+| id | title | механизм/проверка на стенде |
+|---|---|---|
+| 143 | `batch-import-repeated-key-fails` | одна команда `INSERT ... ON CONFLICT DO UPDATE` не может изменить строку дважды при двух входных строках с одним ключом; нужна дедупликация пачки до последней ревизии |
+| 144 | `customer-delete-blocked-by-orders` | `FOREIGN KEY ... ON DELETE SET NULL` конфликтует с `NOT NULL` на `orders.customer_id`; удаление блокируется, нужен nullable столбец |
+| 145 | `created-order-invisible-in-view` | простое представление без `WITH CHECK OPTION` принимает строку вне фильтра, и она исчезает из представления; нужен `WITH CHECK OPTION` |
+| 146 | `new-order-status-missing-after-migration` | `ALTER TYPE ... ADD VALUE` и использование нового значения в одной транзакции дают `55P04`; нужны две транзакции |
+| 147 | `sales-matview-refresh-fails` | `REFRESH MATERIALIZED VIEW CONCURRENTLY` требует уникальный индекс без выражений и `WHERE`; без него ошибка обновления |
+| 148 | `february-events-cannot-be-saved` | диапазонное секционирование без секции февраля и без `DEFAULT` даёт `no partition ... found for row`; нужна новая секция |
+| 149 | `invoice-items-out-of-order` | `string_agg(item, ', ')` без `ORDER BY` следует физическому порядку строк; нужен `ORDER BY line_no` |
+| 150 | `new-ticket-id-collides-after-wrap` | последовательность с `MAXVALUE 3 CYCLE` после 3 выдаёт 1 и конфликтует с PK; нужны `NO CYCLE`, новый максимум и `setval` |
+| 151 | `profile-update-drops-address` | оператор `jsonb \|\|` объединяет только верхний уровень и затирает вложенный `address`; нужно точечное обновление `jsonb_set` |
+| 152 | `article-publish-hits-stack-depth` | `AFTER UPDATE`-триггер обновляет ту же таблицу и рекурсивно вызывает себя; нужен триггер только на изменяемый столбец |
+| 153 | `top-scores-scan-full-table` | индекс `(score DESC)` даёт `NULLS FIRST`, а запрос просит `NULLS LAST`; нужен индекс `(score DESC NULLS LAST)` |
+| 154 | `tag-lookup-scans-full-table` | GIN-класс `jsonb_path_ops` не поддерживает оператор `?`; нужен класс `jsonb_ops` |
+| 155 | `employee-report-fails-on-duplicate-row` | скалярный подзапрос возвращает несколько сотрудников одного отдела и падает `more than one row`; нужен `ORDER BY ... LIMIT 1` |
+| 156 | `shipment-insert-through-report-fails` | представление с `JOIN` неавтоматически обновляемо; нужен `INSTEAD OF INSERT`-триггер |
+| 157 | `org-chart-query-hangs-on-cycle` | рекурсивный CTE с `UNION ALL` без защиты от цикла `parent_id` крутится до `statement_timeout`; нужен массив пути |
+| 158 | `invoice-total-column-not-added` | generated-столбец нельзя вычислять через другой generated-столбец; нужна формула по базовым столбцам |
+| 159 | `age-check-shows-wrong-years` | разность годов не учитывает месяц и день рождения; нужен `date_part('year', age(...))` |
+| 160 | `weekly-report-shows-previous-week` | `date_trunc('week')` использует понедельник ISO, а компания начинает неделю с воскресенья; нужен сдвиг даты на день |
+| 161 | `latest-delivery-query-fails` | `DISTINCT ON (order_id)` требует `ORDER BY`, начинающийся с `order_id`; нужен `ORDER BY order_id, delivered_at DESC` |
+| 162 | `pending-shipments-query-fails` | `FOR UPDATE` на nullable стороне `LEFT JOIN` запрещён; нужен `FOR UPDATE OF o` |
+| 163 | `reservation-upsert-rejected` | `ON CONFLICT` не принимает `DEFERRABLE`-ограничение как арбитр; нужно пересоздать ограничение без `DEFERRABLE` |
+| 164 | `queued-event-missing-after-insert` | `ON CONFLICT DO NOTHING RETURNING id` возвращает `NULL` при конфликте; нужен `DO UPDATE ... RETURNING` |
+| 165 | `catalog-migration-cannot-drop-column` | `DROP COLUMN` блокируется зависимым представлением; нужно удалить и пересоздать представление без столбца |
+| 166 | `event-report-query-fails-after-migration` | `CREATE OR REPLACE VIEW` не может сменить тип столбца с `integer` на `numeric`; нужно `DROP VIEW` и `CREATE VIEW` |
+| 167 | `year-end-report-splits-week` | `to_char(..., 'YYYY-"W"IW')` смешивает календарный год с ISO-неделей; нужен ISO-год `IYYY` |
+| 168 | `russian-search-finds-no-articles` | конфигурация `english` не стеммит русские словоформы; нужна `russian` и в документе, и в запросе |
+| 169 | `table-changes-not-counted` | глобальный `track_counts=off` обнуляет счётчики изменений таблиц; нужен `ALTER SYSTEM RESET` + reload |
+| 170 | `application-queries-missing-from-statistics` | у роли `pg_stat_statements.track='none'` скрывает её запросы; нужно сбросить параметр роли |
+| 171 | `retired-role-cannot-be-dropped` | `DROP ROLE` блокируется владением таблицей и привилегиями; нужны `DROP OWNED BY` и затем `DROP ROLE` |
+| 172 | `replica-reads-miss-fresh-write` | на обеих репликах `recovery_min_apply_delay='60s'`, чтение отстаёт от записи; `inject` ждёт распространения схемы, детектор проверяет строку и задержку |
+| 173 | `session-details-empty-while-running` | глобальный `track_activities=off` скрывает текущие запросы сессий; нужен `ALTER SYSTEM RESET` + reload |
+| 174 | `view-shows-other-tenant-tickets` | представление без `security_invoker` читает таблицу с RLS от имени владельца и показывает чужие строки; нужен `security_invoker=true` |
+| 175 | `reader-still-denied-after-grant` | `GRANT` от роли без `GRANT OPTION` лишь предупреждает и не выдаёт доступ; нужен грант с `WITH GRANT OPTION` или от владельца |
+| 176 | `parallel-update-hits-serialization-error` | роль по умолчанию в `serializable` получает ошибки сериализации при параллельных обновлениях; нужно сбросить параметр роли |
+| 177 | `legacy-app-cannot-authenticate` | роль с MD5-хешем пароля не проходит `scram-sha-256` в `pg_hba.conf`; нужно задать пароль заново под текущий метод |
+| 178 | `checkout-update-cancelled-by-lock-timeout` | у роли `lock_timeout='200ms'`, и обновление отменяется при ожидании блокировки; нужно сбросить параметр роли |
+| 179 | `app-cannot-connect-new-database` | `CONNECTION LIMIT 1` на базе занят постоянным держателем, новый клиент получает `too many connections`; нужно снять лимит |
+
+Наблюдения по инструментам:
+
+- В id 172 `recovery_min_apply_delay` включается только после того, как схема и
+  таблица уже применились на обеих репликах; иначе задержка откладывает и DDL,
+  и детектор ложно срабатывает на отсутствие таблицы. `inject` сначала сбрасывает
+  задержку и ждёт применения, потом включает её снова.
+- У MD5-проверки пароля `rolpassword` начинается с `md5`, поэтому проверять
+  префикс нужно `left(rolpassword, 3) = 'md5'`, а не `left(..., 4)`.
+- `ALTER SYSTEM` и `SET`-параметры ролей применяются без рестарта, но
+  `ALTER SYSTEM` нельзя выполнять в одном `-c` с другим оператором: psql
+  завернёт их в транзакцию. Используйте отдельные команды или heredoc без
+  `ON_ERROR_STOP` вокруг транзакции.
+- После живых проверок ролей/баз/представлений убирайте `walrus_mid_*`
+  объекты и фоновых держателей соединений; `resolve` каждого сценария делает
+  это сам, но ручной ремонт должен завершаться штатным `done`/`giveup`.

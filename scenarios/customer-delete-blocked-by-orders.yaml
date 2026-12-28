@@ -1,0 +1,86 @@
+# Walrus :: middle SQL, удаление родителя и NOT NULL в дочерней таблице
+
+id: 144
+grade: middle
+category: sql-correctness
+title: customer-delete-blocked-by-orders
+description: "Удаление клиента id=1 из walrus_mid_delete.customers завершается ошибкой null value in column \"customer_id\" of relation \"orders\" violates not-null constraint, хотя заказ id=10 должен остаться в истории без привязки к удалённому клиенту; ожидалось успешное удаление с customer_id = NULL."
+solution: |
+  Почему возникает. Внешний ключ orders_customer_fk связывает orders.customer_id с customers.id с действием ON DELETE SET NULL. При удалении клиента PostgreSQL пытается записать NULL в customer_id дочернего заказа, но столбец объявлен NOT NULL, поэтому срабатывает ограничение и вся команда DELETE откатывается. Действие внешнего ключа и ограничение столбца противоречат друг другу, хотя по отдельности выглядят корректными.
+
+  Как исправить. Посмотрите ошибку в delete_log и определение ограничения через pg_get_constraintdef: там будет ON DELETE SET NULL и NOT NULL на customer_id. Если заказы должны сохраняться после удаления клиента, ослабьте ограничение столбца: ALTER TABLE walrus_mid_delete.orders ALTER COLUMN customer_id DROP NOT NULL;. Затем повторите DELETE FROM walrus_mid_delete.customers WHERE id = 1; и проверьте, что клиент удалён, а заказ id=10 остался с customer_id IS NULL. Если бизнес-правило требует запрещать удаление клиента с заказами, выберите ON DELETE RESTRICT/NO ACTION и явно обрабатывайте такую ошибку, но не оставляйте противоречивую комбинацию.
+
+  Как не допустить. Проверяйте согласованность действий внешних ключей с NOT NULL и логикой архивирования при проектировании схемы. Для истории заказов с возможным обезличиванием клиента допускайте NULL в ссылке и описывайте это в миграции явно, а для обязательной связи используйте ON DELETE RESTRICT. Добавляйте тест на удаление родителя с дочерними строками и проверяйте результат в транзакции с откатом.
+
+  Полезные команды.
+  SELECT sqlstate, message FROM walrus_mid_delete.delete_log ORDER BY id DESC; — покажет ошибку NOT NULL при попытке удаления.
+  SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'orders_customer_fk'; — покажет действие ON DELETE SET NULL у внешнего ключа.
+  SELECT attnotnull FROM pg_attribute WHERE attrelid = 'walrus_mid_delete.orders'::regclass AND attname = 'customer_id'; — покажет, что столбец customer_id объявлен NOT NULL.
+  ALTER TABLE walrus_mid_delete.orders ALTER COLUMN customer_id DROP NOT NULL; DELETE FROM walrus_mid_delete.customers WHERE id = 1; — ослабит ограничение и позволит удалить клиента с сохранением заказа.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      msg text;
+      code text;
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_delete CASCADE;
+      CREATE SCHEMA walrus_mid_delete;
+      COMMENT ON SCHEMA walrus_mid_delete IS 'walrus:customer-delete-blocked-by-orders';
+      CREATE TABLE walrus_mid_delete.customers (
+        id integer PRIMARY KEY,
+        name text NOT NULL
+      );
+      CREATE TABLE walrus_mid_delete.orders (
+        id integer PRIMARY KEY,
+        customer_id integer NOT NULL,
+        total integer NOT NULL,
+        CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id)
+          REFERENCES walrus_mid_delete.customers(id) ON DELETE SET NULL
+      );
+      INSERT INTO walrus_mid_delete.customers VALUES (1, 'Acme');
+      INSERT INTO walrus_mid_delete.orders VALUES (10, 1, 500);
+      CREATE TABLE walrus_mid_delete.delete_log (
+        id serial PRIMARY KEY,
+        sqlstate text NOT NULL,
+        message text NOT NULL
+      );
+      BEGIN
+        DELETE FROM walrus_mid_delete.customers WHERE id = 1;
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, code = RETURNED_SQLSTATE;
+        INSERT INTO walrus_mid_delete.delete_log(sqlstate, message) VALUES (code, msg);
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_delete.customers') IS NULL THEN 0
+      WHEN EXISTS (SELECT 1 FROM walrus_mid_delete.customers WHERE id = 1)
+       AND EXISTS (SELECT 1 FROM walrus_mid_delete.orders WHERE id = 10 AND customer_id = 1)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите ошибку в walrus_mid_delete.delete_log и ограничение внешнего ключа через pg_get_constraintdef."
+- "Внешний ключ настроен на ON DELETE SET NULL, но столбец orders.customer_id объявлен NOT NULL; при удалении клиента эти правила конфликтуют."
+- "Проверочный ремонт: ALTER TABLE walrus_mid_delete.orders ALTER COLUMN customer_id DROP NOT NULL; DELETE FROM walrus_mid_delete.customers WHERE id = 1;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_delete'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:customer-delete-blocked-by-orders') THEN
+        DROP SCHEMA walrus_mid_delete CASCADE;
+      END IF;
+    END;
+    $walrus$;

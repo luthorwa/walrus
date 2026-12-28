@@ -1,0 +1,61 @@
+# Walrus :: junior SQL, double precision в денежном отчёте
+
+id: 117
+grade: junior
+category: sql-correctness
+title: money-total-shows-extra-decimals
+description: "В финансовом отчёте walrus_jr_money_float.total_report сумма трёх платежей на 0.10, 0.20 и 0.30 равна 0.6000000000000001 вместо 0.60."
+solution: |
+  Почему возникает. Столбец amount имеет тип double precision, который хранит двоичную дробь приблизительно. Десятичные 0.10, 0.20 и 0.30 не представимы точно, и при сложении накапливается хвост 0.0000000000000001, который виден в отчёте как 0.6000000000000001.
+
+  Как исправить. Храните деньги в numeric с фиксированной шкалой, например numeric(12,2), и суммируйте этот тип. Если менять столбец долго, можно временно привести в представлении: sum(amount::numeric(12,2)) AS total. После пересоздания отчёта сумма должна быть ровно 0.60, а не 0.6000000000000001.
+
+  Как не допустить. Никогда не используйте real и double precision для денег, налогов и процентов; выбирайте numeric или целые копейки. Добавьте тесты на суммы с копейками и сверяйте итог с точным decimal-расчётом.
+
+  Полезные команды.
+  SELECT id, amount FROM walrus_jr_money_float.payments ORDER BY id; — покажет исходные платежи 0.1, 0.2, 0.3.
+  SELECT pg_typeof(amount) FROM walrus_jr_money_float.payments LIMIT 1; — покажет double precision.
+  SELECT total FROM walrus_jr_money_float.total_report; — покажет 0.6000000000000001 вместо 0.60.
+  CREATE OR REPLACE VIEW walrus_jr_money_float.total_report AS SELECT sum(amount::numeric(12,2)) AS total FROM walrus_jr_money_float.payments; — вернёт точные 0.60; лучше сразу перевести столбец на numeric(12,2).
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_money_float;
+      COMMENT ON SCHEMA walrus_jr_money_float IS 'walrus:money-total-shows-extra-decimals';
+      CREATE TABLE walrus_jr_money_float.payments (id integer PRIMARY KEY, amount double precision NOT NULL);
+      INSERT INTO walrus_jr_money_float.payments VALUES (1, 0.10), (2, 0.20), (3, 0.30);
+      CREATE VIEW walrus_jr_money_float.total_report AS SELECT sum(amount) AS total FROM walrus_jr_money_float.payments;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT total FROM walrus_jr_money_float.total_report)
+      IS DISTINCT FROM (SELECT sum(amount::numeric(12,2)) FROM walrus_jr_money_float.payments)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите тип столбца amount и значение total в отчёте."
+- "double precision не хранит десятичные копейки точно. Приведите сумму к numeric или смените тип столбца."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_money_float.total_report AS SELECT sum(amount::numeric(12,2)) AS total FROM walrus_jr_money_float.payments;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_money_float'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:money-total-shows-extra-decimals') THEN
+        DROP VIEW IF EXISTS walrus_jr_money_float.total_report;
+        DROP TABLE IF EXISTS walrus_jr_money_float.payments;
+        DROP SCHEMA walrus_jr_money_float;
+      END IF;
+    END;
+    $walrus$;

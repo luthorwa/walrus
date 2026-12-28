@@ -1,0 +1,113 @@
+# Walrus :: middle OPS, GRANT без WITH GRANT OPTION
+
+id: 175
+grade: middle
+category: ops-incident
+title: reader-still-denied-after-grant
+description: "Приложение под ролью walrus_mid_billing_reader получает permission denied for table orders, хотя миграция под ролью walrus_mid_deployer завершилась с кодом 0; в walrus_mid_billing.migration_log для неё сохранены exit_code = 0 и вывод команды GRANT. Ожидалось, что SELECT для читателя появится."
+solution: |
+  Почему возникает. Роль walrus_mid_deployer имеет SELECT на таблицу orders, но без права выдавать эту привилегию другим (WITH GRANT OPTION). Когда миграция от её имени выполняет GRANT SELECT ON orders TO walrus_mid_billing_reader, PostgreSQL не считает это ошибкой: команда печатает предупреждение WARNING: no privileges were granted for "orders" и всё равно возвращает код 0. В результате журнал миграции выглядит успешным, а ACL таблицы не меняется, и приложение получает permission denied.
+
+  Как исправить. Откройте журнал и проверьте фактические привилегии: SELECT exit_code, output FROM walrus_mid_billing.migration_log ORDER BY id DESC; SELECT has_table_privilege('walrus_mid_billing_reader', 'walrus_mid_billing.orders', 'SELECT') AS reader_select, has_table_privilege('walrus_mid_deployer', 'walrus_mid_billing.orders', 'SELECT WITH GRANT OPTION') AS deployer_grant;. Если выдача прав должна идти через миграционную роль, владелец таблицы должен сначала выдать ей право делегирования: GRANT SELECT ON walrus_mid_billing.orders TO walrus_mid_deployer WITH GRANT OPTION;. После этого повторите миграционный GRANT от имени walrus_mid_deployer или выдайте SELECT читателю напрямую от владельца. Проверьте, что SELECT под walrus_mid_billing_reader возвращает строку.
+
+  Как не допустить. Не полагайтесь только на код возврата GRANT: предупреждения о том, что привилегии не выданы, не меняют exit code. В миграциях проверяйте фактические права через has_table_privilege или information_schema.role_table_grants и прерывайте выкатку, если целевая роль не получила доступ. Заранее проектируйте цепочку владения и GRANT OPTION, а вывод миграции сохраняйте полностью, включая stderr.
+
+  Полезные команды.
+  SELECT id, exit_code, output FROM walrus_mid_billing.migration_log ORDER BY id DESC; — покажет код 0 и предупреждение no privileges were granted.
+  SELECT has_table_privilege('walrus_mid_billing_reader', 'walrus_mid_billing.orders', 'SELECT') AS reader_select, has_table_privilege('walrus_mid_deployer', 'walrus_mid_billing.orders', 'SELECT WITH GRANT OPTION') AS deployer_grant; — покажет false/false до исправления.
+  GRANT SELECT ON walrus_mid_billing.orders TO walrus_mid_deployer WITH GRANT OPTION; — даст миграционной роли право делегировать SELECT.
+  GRANT SELECT ON walrus_mid_billing.orders TO walrus_mid_billing_reader; — выполните от владельца или от walrus_mid_deployer после выдачи GRANT OPTION, затем проверьте SELECT под читателем.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename IN ('walrus_mid_deployer', 'walrus_mid_billing_reader');
+    DROP SCHEMA IF EXISTS walrus_mid_billing CASCADE;
+    DO $do$
+    DECLARE
+      r text;
+    BEGIN
+      FOREACH r IN ARRAY ARRAY['walrus_mid_deployer', 'walrus_mid_billing_reader'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+          EXECUTE format('DROP OWNED BY %I', r);
+          EXECUTE format('DROP ROLE %I', r);
+        END IF;
+      END LOOP;
+    END
+    $do$;
+    CREATE ROLE walrus_mid_deployer LOGIN PASSWORD 'walrus';
+    CREATE ROLE walrus_mid_billing_reader LOGIN PASSWORD 'walrus';
+    CREATE SCHEMA walrus_mid_billing;
+    COMMENT ON SCHEMA walrus_mid_billing IS 'walrus:reader-still-denied-after-grant';
+    CREATE TABLE walrus_mid_billing.orders (
+      id integer PRIMARY KEY,
+      total integer NOT NULL
+    );
+    INSERT INTO walrus_mid_billing.orders VALUES (1, 500);
+    CREATE TABLE walrus_mid_billing.migration_log (
+      id serial PRIMARY KEY,
+      exit_code integer NOT NULL,
+      output text NOT NULL
+    );
+    GRANT USAGE ON SCHEMA walrus_mid_billing
+      TO walrus_mid_deployer, walrus_mid_billing_reader;
+    GRANT SELECT ON walrus_mid_billing.orders TO walrus_mid_deployer;
+    SQL
+    set +e
+    output=$(PGPASSWORD=walrus psql -X -q -w -h 127.0.0.1 -U walrus_mid_deployer -d postgres \
+      -c 'GRANT SELECT ON walrus_mid_billing.orders TO walrus_mid_billing_reader' 2>&1)
+    exit_code=$?
+    set -e
+    output_b64=$(printf '%s' "$output" | base64 | tr -d '\n')
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -v rc=\"$exit_code\" -v output_b64=\"$output_b64\"" <<'SQL'
+    INSERT INTO walrus_mid_billing.migration_log (exit_code, output)
+    VALUES (:rc, convert_from(decode(:'output_b64', 'base64'), 'UTF8'));
+    SQL
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    exists=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_roles WHERE rolname = 'walrus_mid_billing_reader'\"" 2>/dev/null || true)
+    if [ "$exists" != "1" ]; then
+      echo false
+      exit 0
+    fi
+    out=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -U walrus_mid_billing_reader -d postgres \
+      -tAc 'SELECT count(*) FROM walrus_mid_billing.orders' 2>&1) && { echo false; exit 0; }
+    if printf '%s' "$out" | grep -q 'permission denied for table orders'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите вывод команды GRANT в walrus_mid_billing.migration_log и проверьте фактические привилегии ролей через has_table_privilege."
+- "Миграция завершилась с кодом 0, но PostgreSQL выдал предупреждение no privileges were granted: у роли walrus_mid_deployer нет права выдавать SELECT дальше (WITH GRANT OPTION)."
+- "Проверочный ремонт: владелец таблицы выдаёт GRANT SELECT ... TO walrus_mid_deployer WITH GRANT OPTION, затем walrus_mid_deployer повторяет GRANT ... TO walrus_mid_billing_reader (или владелец выдаёт SELECT читателю напрямую)."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename IN ('walrus_mid_deployer', 'walrus_mid_billing_reader');
+    DROP SCHEMA IF EXISTS walrus_mid_billing CASCADE;
+    DO $do$
+    DECLARE
+      r text;
+    BEGIN
+      FOREACH r IN ARRAY ARRAY['walrus_mid_deployer', 'walrus_mid_billing_reader'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+          EXECUTE format('DROP OWNED BY %I', r);
+          EXECUTE format('DROP ROLE %I', r);
+        END IF;
+      END LOOP;
+    END
+    $do$;
+    SQL

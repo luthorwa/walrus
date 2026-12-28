@@ -35,7 +35,7 @@ func TestRepositoryScenarios(t *testing.T) {
 		}
 	}
 
-	for _, id := range []int{98, 99, 100, 101, 102, 103, 104, 105} {
+	for id := 98; id <= 179; id++ {
 		if _, ok := found[id]; !ok {
 			t.Errorf("в каталоге нет сценария id %d", id)
 		}

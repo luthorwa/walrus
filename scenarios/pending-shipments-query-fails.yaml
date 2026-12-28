@@ -1,0 +1,84 @@
+# Walrus :: middle SQL, FOR UPDATE на nullable стороне LEFT JOIN
+
+id: 162
+grade: middle
+category: sql-correctness
+title: pending-shipments-query-fails
+description: "Функция walrus_mid_shipments.lock_pending() падает с ошибкой FOR UPDATE cannot be applied to the nullable side of an outer join, и список ожидающих отправлений не возвращается, хотя в orders есть две ожидающие заявки; ожидалось получение этих строк."
+solution: |
+  Почему возникает. Функция выбирает заказы и отправления запросом LEFT JOIN shipments ... FOR UPDATE без указания таблицы. В LEFT JOIN таблица shipments является nullable стороной: для заказа без отправления строки shipments не существует, и PostgreSQL не может заблокировать несуществующую строку, поэтому запрещает FOR UPDATE на всей выборке.
+
+  Как исправить. Определите, какие строки действительно нужно блокировать. Если блокировка нужна только для заказов, укажите таблицу явно: FOR UPDATE OF o. Если нужно блокировать и существующие отправления, используйте отдельный запрос или подзапрос по shipments. Обновите функцию, добавив FOR UPDATE OF o (и при необходимости ORDER BY o.id), затем вызовите SELECT * FROM walrus_mid_shipments.lock_pending(); — должно вернуться две ожидающие строки, а заказ без отправления будет с tracking = NULL.
+
+  Как не допустить. При использовании FOR UPDATE в запросах с внешними соединениями всегда указывайте конкретную таблицу через FOR UPDATE OF или переписывайте запрос так, чтобы блокируемая таблица не была nullable. Помните, что блокировка строк в LEFT JOIN не блокирует отсутствующие строки правой таблицы. Покрывайте тестами заказы без связанных отправлений.
+
+  Полезные команды.
+  SELECT o.id, o.status, s.tracking FROM walrus_mid_shipments.orders o LEFT JOIN walrus_mid_shipments.shipments s ON s.order_id = o.id ORDER BY o.id; — покажет ожидающие заказы и отсутствие отправления у части из них.
+  SELECT walrus_mid_shipments.lock_pending(); — воспроизведёт ошибку FOR UPDATE на nullable стороне.
+  SELECT pg_get_functiondef('walrus_mid_shipments.lock_pending()'::regprocedure); — покажет запрос с FOR UPDATE без OF.
+  CREATE OR REPLACE FUNCTION walrus_mid_shipments.lock_pending() RETURNS TABLE(order_id integer, tracking text) LANGUAGE sql AS $f$ SELECT o.id, s.tracking FROM walrus_mid_shipments.orders o LEFT JOIN walrus_mid_shipments.shipments s ON s.order_id = o.id WHERE o.status = 'pending' ORDER BY o.id FOR UPDATE OF o; $f$; — ограничит блокировку таблицей orders.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_shipments CASCADE;
+      CREATE SCHEMA walrus_mid_shipments;
+      COMMENT ON SCHEMA walrus_mid_shipments IS 'walrus:pending-shipments-query-fails';
+      CREATE TABLE walrus_mid_shipments.orders (
+        id integer PRIMARY KEY,
+        status text NOT NULL
+      );
+      CREATE TABLE walrus_mid_shipments.shipments (
+        id integer PRIMARY KEY,
+        order_id integer NOT NULL REFERENCES walrus_mid_shipments.orders(id),
+        tracking text NOT NULL
+      );
+      INSERT INTO walrus_mid_shipments.orders VALUES (1, 'pending'), (2, 'pending'), (3, 'done');
+      INSERT INTO walrus_mid_shipments.shipments VALUES (1, 3, 'TRK-3');
+      CREATE FUNCTION walrus_mid_shipments.lock_pending()
+      RETURNS TABLE(order_id integer, tracking text)
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        RETURN QUERY
+        SELECT o.id, s.tracking
+        FROM walrus_mid_shipments.orders o
+        LEFT JOIN walrus_mid_shipments.shipments s ON s.order_id = o.id
+        WHERE o.status = 'pending'
+        FOR UPDATE;
+      END;
+      $fn$;
+    END;
+    $walrus$;
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(su postgres -c "psql -X -q -d postgres -c 'SELECT * FROM walrus_mid_shipments.lock_pending()'" 2>&1 || true)
+    if echo "$out" | grep -q 'FOR UPDATE cannot be applied to the nullable side of an outer join'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение функции lock_pending и план/запрос с LEFT JOIN и FOR UPDATE."
+- "В LEFT JOIN таблица shipments может отсутствовать для заказа, поэтому FOR UPDATE без указания таблицы нельзя применить к nullable стороне."
+- "Проверочный ремонт: пересоздайте функцию с FOR UPDATE OF o (или вынесите блокировку shipments в отдельный запрос)."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_shipments'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:pending-shipments-query-fails') THEN
+        DROP SCHEMA walrus_mid_shipments CASCADE;
+      END IF;
+    END;
+    $walrus$;

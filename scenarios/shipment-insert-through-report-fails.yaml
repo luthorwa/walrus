@@ -1,0 +1,86 @@
+# Walrus :: middle SQL, INSERT в непростое представление и INSTEAD OF
+
+id: 156
+grade: middle
+category: sql-correctness
+title: shipment-insert-through-report-fails
+description: "Вставка новой отгрузки id=2 через представление walrus_mid_report_view.shipment_report падает с ошибкой cannot insert into view \"shipment_report\", и в таблице shipments нет строки id=2; ожидалось сохранение отгрузки через это представление."
+solution: |
+  Почему возникает. Представление shipment_report соединяет shipments и orders, поэтому PostgreSQL не считает его автоматически обновляемым: одним INSERT нельзя однозначно сопоставить строку представления одной базовой таблице. В каталоге information_schema.views у него is_insertable_into = NO, а каждая попытка INSERT завершается ошибкой cannot insert into view.
+
+  Как исправить. Определите, в какую базовую таблицу должны попадать данные, и реализуйте маршрутизацию через INSTEAD OF INSERT-триггер. Например, создайте функцию, которая вставляет NEW.id, NEW.order_id, NEW.carrier, NEW.status в shipments и возвращает NEW, затем повесьте её на представление: CREATE TRIGGER shipment_report_insert INSTEAD OF INSERT ON walrus_mid_report_view.shipment_report FOR EACH ROW EXECUTE FUNCTION walrus_mid_report_view.insert_shipment();. После этого повторите INSERT через представление и проверьте строку id=2 в shipments и в самом отчёте. Если INSERT должен быть запрещён, уберите этот путь из приложения и пишите в shipments напрямую.
+
+  Как не допустить. Понимайте, какие представления обновляемы автоматически: простые представления над одной таблицей без агрегатов и DISTINCT, тогда как join, агрегаты и UNION требуют INSTEAD OF-триггеров или отдельного API записи. Описывайте такие триггеры в миграциях и тестируйте INSERT/UPDATE/DELETE через представление. Не выдавайте приложению право писать в представление без проверки, что триггер действительно создан.
+
+  Полезные команды.
+  SELECT is_insertable_into FROM information_schema.views WHERE table_schema = 'walrus_mid_report_view' AND table_name = 'shipment_report'; — покажет NO для представления с join.
+  SELECT pg_get_viewdef('walrus_mid_report_view.shipment_report'::regclass, true); — покажет соединение shipments и orders.
+  CREATE TRIGGER shipment_report_insert INSTEAD OF INSERT ON walrus_mid_report_view.shipment_report FOR EACH ROW EXECUTE FUNCTION walrus_mid_report_view.insert_shipment(); — направит INSERT в базовую таблицу.
+  INSERT INTO walrus_mid_report_view.shipment_report (id, order_id, customer, carrier, status) VALUES (2, 11, 'Борис', 'DHL', 'pending'); — проверит вставку через представление.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_report_view CASCADE;
+      CREATE SCHEMA walrus_mid_report_view;
+      COMMENT ON SCHEMA walrus_mid_report_view IS 'walrus:shipment-insert-through-report-fails';
+      CREATE TABLE walrus_mid_report_view.orders (
+        id integer PRIMARY KEY,
+        customer text NOT NULL
+      );
+      CREATE TABLE walrus_mid_report_view.shipments (
+        id integer PRIMARY KEY,
+        order_id integer NOT NULL REFERENCES walrus_mid_report_view.orders(id),
+        carrier text NOT NULL,
+        status text NOT NULL
+      );
+      INSERT INTO walrus_mid_report_view.orders VALUES (10, 'Анна'), (11, 'Борис');
+      INSERT INTO walrus_mid_report_view.shipments VALUES (1, 10, 'DHL', 'shipped');
+      CREATE VIEW walrus_mid_report_view.shipment_report AS
+        SELECT s.id, s.order_id, o.customer, s.carrier, s.status
+        FROM walrus_mid_report_view.shipments s
+        JOIN walrus_mid_report_view.orders o ON o.id = s.order_id;
+      CREATE FUNCTION walrus_mid_report_view.insert_shipment() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        INSERT INTO walrus_mid_report_view.shipments (id, order_id, carrier, status)
+        VALUES (NEW.id, NEW.order_id, NEW.carrier, NEW.status);
+        RETURN NEW;
+      END;
+      $fn$;
+    END;
+    $walrus$;
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -c \"INSERT INTO walrus_mid_report_view.shipment_report (id, order_id, customer, carrier, status) VALUES (2, 11, 'Борис', 'DHL', 'pending')\"" || true
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_report_view.shipments') IS NULL THEN 0
+      WHEN NOT EXISTS (SELECT 1 FROM walrus_mid_report_view.shipments WHERE id = 2) THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Проверьте, является ли представление shipment_report автоматически обновляемым (information_schema.views.is_insertable_into) и посмотрите его определение."
+- "Представление соединяет две таблицы, поэтому для INSERT нужен INSTEAD OF INSERT-триггер, который записывает строку в нужную базовую таблицу."
+- "Проверочный ремонт: создайте INSTEAD OF INSERT-триггер на shipment_report и повторите INSERT строки id=2."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_report_view'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:shipment-insert-through-report-fails') THEN
+        DROP SCHEMA walrus_mid_report_view CASCADE;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,95 @@
+# Walrus :: middle SQL, два SELECT в READ COMMITTED видят разные снимки
+
+id: 129
+grade: middle
+category: sql-correctness
+title: two-queries-see-different-totals
+description: "Функция walrus_jr_snapshot.report_mismatch() возвращает true: первый SELECT sum(balance) по таблице accounts даёт одну сумму, а второй SELECT через две секунды — другую, хотя в таблице два счёта и ожидалась согласованная сумма."
+solution: |
+  Почему возникает. По умолчанию транзакция работает на уровне READ COMMITTED, и в PostgreSQL каждый отдельный оператор получает новый снимок данных. Функция report_mismatch() выполняет два оператора SELECT sum(balance) с паузой pg_sleep(2), а фоновая сессия в это время коммитит изменение баланса. Второй SELECT видит уже другую сумму, поэтому функция сообщает о расхождении. В REPEATABLE READ снимок фиксируется на всю транзакцию, и оба чтения возвращают одно и то же значение.
+
+  Как исправить. Сначала убедитесь, что один вызов report_mismatch() даёт разные суммы, а выполнение тех же двух SELECT внутри BEGIN ISOLATION LEVEL REPEATABLE READ; ... COMMIT; — одинаковые. В приложении оборачивайте многошаговый отчёт в транзакцию REPEATABLE READ, а в самой демо-функции перепишите чтение на один SQL-оператор: два скалярных подзапроса в одном SELECT используют один снимок. После замены функции report_mismatch() вернёт false, даже пока фоновая сессия продолжает менять accounts.
+
+  Как не допустить. Не считайте, что несколько SELECT в одном соединении без явной транзакции видят одни и те же данные. Для отчётов, где важна согласованность нескольких агрегатов, задавайте REPEATABLE READ (или SERIALIZABLE) и держите транзакцию короткой. Проверяйте изоляцию в тестах с конкурентным обновлением и помните, что пул соединений должен сбрасывать состояние транзакции.
+
+  Полезные команды.
+  SELECT * FROM walrus_jr_snapshot.report_mismatch(); — вернёт true, пока функция делает два отдельных чтения с паузой.
+  SELECT current_setting('transaction_isolation'); — покажет уровень изоляции текущей транзакции.
+  BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT sum(balance) FROM walrus_jr_snapshot.accounts; SELECT pg_sleep(2); SELECT sum(balance) FROM walrus_jr_snapshot.accounts; COMMIT; — покажет одинаковые суммы в обоих SELECT.
+  CREATE OR REPLACE FUNCTION walrus_jr_snapshot.report_mismatch() RETURNS boolean LANGUAGE sql AS $f$ SELECT (SELECT sum(balance) FROM walrus_jr_snapshot.accounts) IS DISTINCT FROM (SELECT sum(balance) FROM walrus_jr_snapshot.accounts); $f$; — переведёт чтение в один оператор и один снимок, после чего функция вернёт false.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_snapshot;
+      COMMENT ON SCHEMA walrus_jr_snapshot IS 'walrus:two-queries-see-different-totals';
+      CREATE TABLE walrus_jr_snapshot.accounts (id integer PRIMARY KEY, balance integer NOT NULL);
+      INSERT INTO walrus_jr_snapshot.accounts VALUES (1, 500), (2, 500);
+      CREATE FUNCTION walrus_jr_snapshot.report_mismatch() RETURNS boolean LANGUAGE plpgsql AS $f$
+      DECLARE
+        first_total bigint;
+        second_total bigint;
+      BEGIN
+        SELECT sum(balance) INTO first_total FROM walrus_jr_snapshot.accounts;
+        PERFORM pg_sleep(2);
+        SELECT sum(balance) INTO second_total FROM walrus_jr_snapshot.accounts;
+        RETURN first_total IS DISTINCT FROM second_total;
+      END; $f$;
+    END;
+    $walrus$;
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'cat > /tmp/walrus_jr_snapshot_updater.sh' <<'SH'
+    #!/bin/sh
+    while [ -f /tmp/walrus_jr_snapshot_updater.run ]; do
+      psql -X -q -d postgres -c "UPDATE walrus_jr_snapshot.accounts SET balance = balance + 100 WHERE id = 1" >/dev/null 2>&1 || true
+      sleep 0.5
+    done
+    SH
+    su postgres -c 'chmod 755 /tmp/walrus_jr_snapshot_updater.sh; touch /tmp/walrus_jr_snapshot_updater.run; setsid sh /tmp/walrus_jr_snapshot_updater.sh >/tmp/walrus_jr_snapshot_updater.log 2>&1 &'
+    sleep 1
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN walrus_jr_snapshot.report_mismatch() THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение report_mismatch() и сравните поведение двух SELECT с текущим уровнем изоляции транзакции."
+- "В READ COMMITTED каждый оператор видит новый снимок, поэтому коммит фоновой сессии между SELECT меняет сумму. В REPEATABLE READ снимок один на транзакцию."
+- "Проверочный ремонт: CREATE OR REPLACE FUNCTION walrus_jr_snapshot.report_mismatch() RETURNS boolean LANGUAGE sql AS $f$ SELECT (SELECT sum(balance) FROM walrus_jr_snapshot.accounts) IS DISTINCT FROM (SELECT sum(balance) FROM walrus_jr_snapshot.accounts); $f$;"
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    pkill -f '[w]alrus_jr_snapshot_updater' || true
+    rm -f /tmp/walrus_jr_snapshot_*
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    pkill -f '[w]alrus_jr_snapshot_updater' || true
+    rm -f /tmp/walrus_jr_snapshot_*
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    pkill -f '[w]alrus_jr_snapshot_updater' || true
+    rm -f /tmp/walrus_jr_snapshot_*
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_snapshot'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:two-queries-see-different-totals') THEN
+        DROP FUNCTION IF EXISTS walrus_jr_snapshot.report_mismatch();
+        DROP TABLE IF EXISTS walrus_jr_snapshot.accounts;
+        DROP SCHEMA walrus_jr_snapshot;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,143 @@
+# Walrus :: middle OPS, сбой archive_command не даёт WAL архивироваться
+
+id: 142
+grade: middle
+category: ops-incident
+title: archive-command-fails-wal-fills
+description: "После включения archive_mode и нескольких переключений WAL через pg_switch_wal каталог /var/lib/postgresql/walrus_jr_wal_archive остаётся пустым, в pg_stat_archiver растёт failed_count, заполнен last_failed_wal, а в pg_wal/archive_status остаются файлы .ready; ожидалось появление архивных сегментов WAL."
+solution: |
+  Почему возникает. archive_mode включён, а archive_command пытается скопировать каждый завершённый WAL-сегмент командой cp %p /var/lib/postgresql/walrus_jr_wal_archive/%f. Каталог архива принадлежит root с режимом 700, поэтому процесс postgres не может создать в нём файл и команда архивации завершается ошибкой. Архиватор оставляет сегмент с суффиксом .ready, увеличивает failed_count и записывает last_failed_wal, повторяя попытки. Сегменты не могут быть переработаны, pg_wal растёт, а восстановление на момент времени и доставка WAL в резервное хранилище останавливаются.
+
+  Как исправить. Проверьте параметры и состояние архиватора: SHOW archive_mode; SHOW archive_command; SELECT archived_count, failed_count, last_failed_wal, last_failed_time FROM pg_stat_archiver; SELECT name FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready';. Посмотрите владельца и права каталога: ls -ld /var/lib/postgresql/walrus_jr_wal_archive;. Передайте каталог процессу postgres: chown postgres:postgres /var/lib/postgresql/walrus_jr_wal_archive && chmod 700 /var/lib/postgresql/walrus_jr_wal_archive;. Если нужно изменить команду архивации, выполните ALTER SYSTEM SET archive_command = 'test ! -f /var/lib/postgresql/walrus_jr_wal_archive/%f && cp %p /var/lib/postgresql/walrus_jr_wal_archive/%f'; SELECT pg_reload_conf();. Затем переключите сегмент SELECT pg_switch_wal(); и дождитесь, пока .ready исчезнут, в каталоге появятся файлы WAL, archived_count вырастет, а failed_count перестанет увеличиваться. Если архивация на стенде не нужна, сбросьте archive_mode/archive_command и перезапустите primary, помня, что archive_mode применяется только рестартом.
+
+  Как не допустить. Создавайте каталог архива в провижининге с правильным владельцем и правами, а в archive_command добавляйте проверку существования файла и явный ненулевой код при ошибках. Мониторьте failed_count, last_failed_time, наличие .ready в pg_ls_archive_statusdir(), свободное место в pg_wal и каталоге архива; алертите на любой рост failed_count. Периодически проверяйте восстановление из архива и не оставляйте archive_command без теста под пользователем postgres. При изменении archive_mode помните о необходимости рестарта узла.
+
+  Полезные команды.
+  SHOW archive_mode; SHOW archive_command; — покажут, включена ли архивация и какую команду выполняет архиватор.
+  SELECT archived_count, failed_count, last_failed_wal, last_failed_time FROM pg_stat_archiver; — покажет, что успешных отправок нет, а ошибки растут.
+  SELECT name FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'; — перечислит WAL-сегменты, ожидающие архивации.
+  ls -ld /var/lib/postgresql/walrus_jr_wal_archive — покажет владельца и права каталога, из-за которых cp завершается ошибкой.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    rm -rf /var/lib/postgresql/walrus_jr_wal_archive
+    mkdir -p /var/lib/postgresql/walrus_jr_wal_archive
+    chmod 700 /var/lib/postgresql/walrus_jr_wal_archive
+    find /var/lib/postgresql/16/data/pg_wal/archive_status -name '*.ready' -delete 2>/dev/null || true
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM SET archive_mode = 'on';
+    ALTER SYSTEM SET archive_command = 'cp %p /var/lib/postgresql/walrus_jr_wal_archive/%f';
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      pending=$(su postgres -c "psql -X -At -d postgres -c \"SELECT pending_restart FROM pg_settings WHERE name = 'archive_mode'\"" 2>/dev/null || true)
+      if [ "$pending" = "t" ]; then break; fi
+      sleep 1
+    done
+    patronictl restart walrus --role primary --force
+    for i in $(seq 1 60); do
+      rec=$(su postgres -c "psql -X -At -d postgres -c 'SELECT pg_is_in_recovery()'" 2>/dev/null || true)
+      if [ "$rec" = "f" ]; then break; fi
+      sleep 1
+    done
+    for i in $(seq 1 30); do
+      mode=$(su postgres -c "psql -X -At -d postgres -c \"SHOW archive_mode\"" 2>/dev/null || true)
+      if [ "$mode" = "on" ]; then break; fi
+      sleep 1
+    done
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_stat_reset_shared('archiver');
+    SELECT pg_logical_emit_message(false, 'walrus_jr_archive', repeat('x', 64));
+    SELECT pg_switch_wal();
+    SELECT pg_logical_emit_message(false, 'walrus_jr_archive', repeat('x', 64));
+    SELECT pg_switch_wal();
+    SELECT pg_logical_emit_message(false, 'walrus_jr_archive', repeat('x', 64));
+    SELECT pg_switch_wal();
+    SQL
+    for i in $(seq 1 30); do
+      failed=$(su postgres -c "psql -X -At -d postgres -c 'SELECT failed_count FROM pg_stat_archiver'" 2>/dev/null || true)
+      ready=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'\"" 2>/dev/null || true)
+      if [ "${failed:-0}" -ge 1 ] && [ "${ready:-0}" -ge 2 ]; then break; fi
+      sleep 1
+    done
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    mode=$(su postgres -c "psql -X -At -d postgres -c 'SHOW archive_mode'" 2>/dev/null || true)
+    if [ "$mode" != "on" ]; then
+      echo false
+      exit 0
+    fi
+    dir=/var/lib/postgresql/walrus_jr_wal_archive
+    if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+      echo false
+    else
+      echo true
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Проверьте настройки и состояние архиватора: SHOW archive_mode; SHOW archive_command; SELECT archived_count, failed_count, last_failed_wal FROM pg_stat_archiver; SELECT name FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready';."
+- "Команда архивации пытается выполнить cp в /var/lib/postgresql/walrus_jr_wal_archive, но каталог принадлежит root с режимом 700 и недоступен процессу postgres."
+- "Проверочный ремонт: chown postgres:postgres /var/lib/postgresql/walrus_jr_wal_archive && chmod 700 /var/lib/postgresql/walrus_jr_wal_archive; затем SELECT pg_switch_wal(); и дождитесь, пока .ready исчезнут, а в каталоге появятся файлы WAL."
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    ALTER SYSTEM RESET archive_mode;
+    ALTER SYSTEM RESET archive_command;
+    SELECT pg_reload_conf();
+    SQL
+    rm -rf /var/lib/postgresql/walrus_jr_wal_archive
+    find /var/lib/postgresql/16/data/pg_wal/archive_status -name '*.ready' -delete 2>/dev/null || true
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    ALTER SYSTEM RESET archive_mode;
+    ALTER SYSTEM RESET archive_command;
+    SELECT pg_reload_conf();
+    SQL
+    rm -rf /var/lib/postgresql/walrus_jr_wal_archive
+    find /var/lib/postgresql/16/data/pg_wal/archive_status -name '*.ready' -delete 2>/dev/null || true
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    ALTER SYSTEM RESET archive_mode;
+    ALTER SYSTEM RESET archive_command;
+    SELECT pg_reload_conf();
+    SQL
+    rm -rf /var/lib/postgresql/walrus_jr_wal_archive
+    find /var/lib/postgresql/16/data/pg_wal/archive_status -name '*.ready' -delete 2>/dev/null || true
+- type: shell
+  target: primary
+  cmd: |
+    mode=$(su postgres -c "psql -X -At -d postgres -c 'SHOW archive_mode'" 2>/dev/null || true)
+    if [ "$mode" = "on" ]; then
+      for i in $(seq 1 30); do
+        pending=$(su postgres -c "psql -X -At -d postgres -c \"SELECT pending_restart FROM pg_settings WHERE name = 'archive_mode'\"" 2>/dev/null || true)
+        if [ "$pending" = "t" ]; then break; fi
+        sleep 1
+      done
+      patronictl restart walrus --role primary --force
+      for i in $(seq 1 60); do
+        rec=$(su postgres -c "psql -X -At -d postgres -c 'SELECT pg_is_in_recovery()'" 2>/dev/null || true)
+        if [ "$rec" = "f" ]; then break; fi
+        sleep 1
+      done
+      for i in $(seq 1 30); do
+        mode=$(su postgres -c "psql -X -At -d postgres -c 'SHOW archive_mode'" 2>/dev/null || true)
+        if [ "$mode" = "off" ]; then break; fi
+        sleep 1
+      done
+    fi
+    rm -rf /var/lib/postgresql/walrus_jr_wal_archive
+    find /var/lib/postgresql/16/data/pg_wal/archive_status -name '*.ready' -delete 2>/dev/null || true
+    su postgres -c "psql -X -q -d postgres -c \"SELECT pg_stat_reset_shared('archiver')\"" || true

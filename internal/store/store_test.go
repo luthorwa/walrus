@@ -57,6 +57,28 @@ func TestOpen_CustomPath_CreatesParentDirs(t *testing.T) {
 	}
 }
 
+func TestOpen_File_UsesDeleteJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", path, err)
+	}
+	defer func() { _ = s.Close() }()
+
+	var mode string
+	if err := s.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if mode != "delete" {
+		t.Fatalf("journal_mode = %q, ожидался delete (WAL небезопасен на bind-mount хоста и контейнера)", mode)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(path + suffix); err == nil {
+			t.Fatalf("файл %s не должен создаваться в режиме delete", path+suffix)
+		}
+	}
+}
+
 func TestOpen_Memory_AppliesSchema(t *testing.T) {
 	s := openTestStore(t)
 	// Схема применена, если запросы к обеим таблицам не падают.

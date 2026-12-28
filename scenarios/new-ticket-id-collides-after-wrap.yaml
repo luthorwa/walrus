@@ -1,0 +1,69 @@
+# Walrus :: middle SQL, циклическая последовательность с маленьким MAXVALUE
+
+id: 150
+grade: middle
+category: sql-correctness
+title: new-ticket-id-collides-after-wrap
+description: "После создания трёх заявок в walrus_mid_sequence.tickets следующая вставка без id падает с duplicate key value violates unique constraint \"tickets_pkey\" и Key (id)=(1), хотя ожидался новый идентификатор 4."
+solution: |
+  Почему возникает. Последовательность tickets_id_seq создана с MAXVALUE 3 и CYCLE. После выдачи значений 1, 2 и 3 она достигает максимума и по правилу CYCLE снова начинает с 1. Следующий INSERT получает nextval = 1, который уже занят первой заявкой, поэтому первичный ключ отклоняет вставку duplicate key. Такая последовательность подходит только для ограниченных циклических номеров, но не для первичного ключа растущей таблицы.
+
+  Как исправить. Посмотрите параметры последовательности через pg_sequences или \d+ и определите её max_value и cycle. Уберите цикличность и увеличьте предел: ALTER SEQUENCE walrus_mid_sequence.tickets_id_seq NO CYCLE MAXVALUE 2147483647;. После цикличности текущее значение последовательности может отставать от max(id) и указывать на уже занятый id, поэтому синхронизируйте её: SELECT setval('walrus_mid_sequence.tickets_id_seq', max(id), true) FROM walrus_mid_sequence.tickets;. Затем повторите INSERT в tickets без id — он получит следующее значение 4 и успешно добавится.
+
+  Как не допустить. Не задавайте CYCLE для последовательностей первичных ключей и не ограничивайте MAXVALUE без необходимости. Используйте bigserial/bigint identity для долгоживущих таблиц и проверяйте параметры последовательностей в миграциях. Добавляйте тест, который вставляет несколько строк и проверяет отсутствие повторов id после исчерпания небольшого тестового диапазона.
+
+  Полезные команды.
+  SELECT sequencename, start_value, max_value, cycle, last_value FROM pg_sequences WHERE schemaname = 'walrus_mid_sequence' AND sequencename = 'tickets_id_seq'; — покажет MAXVALUE 3 и cycle = true.
+  SELECT id, title FROM walrus_mid_sequence.tickets ORDER BY id; — покажет занятые идентификаторы 1, 2 и 3.
+  ALTER SEQUENCE walrus_mid_sequence.tickets_id_seq NO CYCLE MAXVALUE 2147483647; SELECT setval('walrus_mid_sequence.tickets_id_seq', max(id), true) FROM walrus_mid_sequence.tickets; — отключит цикл, поднимет предел и синхронизирует последовательность с max(id)=3.
+  INSERT INTO walrus_mid_sequence.tickets (title) VALUES ('Новая заявка') RETURNING id; — проверит, что новая заявка получает id=4.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_sequence CASCADE;
+      CREATE SCHEMA walrus_mid_sequence;
+      COMMENT ON SCHEMA walrus_mid_sequence IS 'walrus:new-ticket-id-collides-after-wrap';
+      CREATE SEQUENCE walrus_mid_sequence.tickets_id_seq
+        START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 3 CYCLE;
+      CREATE TABLE walrus_mid_sequence.tickets (
+        id integer PRIMARY KEY DEFAULT nextval('walrus_mid_sequence.tickets_id_seq'),
+        title text NOT NULL
+      );
+      ALTER SEQUENCE walrus_mid_sequence.tickets_id_seq OWNED BY walrus_mid_sequence.tickets.id;
+      INSERT INTO walrus_mid_sequence.tickets (title) VALUES ('Первая'), ('Вторая'), ('Третья');
+    END;
+    $walrus$;
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(su postgres -c "psql -X -q -d postgres -c \"INSERT INTO walrus_mid_sequence.tickets (title) VALUES ('Проверка')\"" 2>&1 || true)
+    if echo "$out" | grep -q 'duplicate key'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите параметры последовательности tickets_id_seq в pg_sequences и занятые id в таблице tickets."
+- "У последовательности MAXVALUE 3 и CYCLE, поэтому после значения 3 nextval снова возвращает 1."
+- "Проверочный ремонт: ALTER SEQUENCE walrus_mid_sequence.tickets_id_seq NO CYCLE MAXVALUE 2147483647; затем синхронизируйте её через setval(..., max(id), true) и повторите INSERT без id — должен получиться id=4."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_sequence'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:new-ticket-id-collides-after-wrap') THEN
+        DROP SCHEMA walrus_mid_sequence CASCADE;
+      END IF;
+    END;
+    $walrus$;

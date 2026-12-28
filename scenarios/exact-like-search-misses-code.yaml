@@ -1,0 +1,61 @@
+# Walrus :: junior SQL, char(n) и LIKE по значению с пробелами
+
+id: 110
+grade: junior
+category: sql-correctness
+title: exact-like-search-misses-code
+description: "Представление walrus_jr_char_like.warehouse_lookup для кода A-17 возвращает 0 строк, хотя в таблице warehouses есть строка id=1 с code A-17 и сравнение code = 'A-17' её находит."
+solution: |
+  Почему возникает. Столбец code объявлен как char(8), поэтому значение A-17 хранится дополненным пробелами до восьми байт. Оператор LIKE сравнивает строку целиком вместе с этими пробелами, а шаблон 'A-17' без хвостовых пробелов с ней не совпадает; равенство = для char игнорирует хвостовые пробелы, поэтому простая проверка строку находит.
+
+  Как исправить. Убедитесь, что length(code) и octet_length(code) различаются, а code::text LIKE 'A-17' работает. Для точного поиска используйте code = 'A-17', либо сравнивайте code::text / btrim(code), а в долгосрочном решении переведите столбец на text или varchar(8), чтобы не хранить искусственные пробелы.
+
+  Как не допустить. Не используйте char(n) для кодов и идентификаторов: только text/varchar с проверкой длины или доменом. Если char уже есть в схеме, явно документируйте поведение LIKE и покрывайте поиск тестами с точным совпадением и шаблонами.
+
+  Полезные команды.
+  SELECT id, code, length(code), octet_length(code) FROM walrus_jr_char_like.warehouses; — покажет, что char(8) хранит 8 байт при видимой длине 4.
+  SELECT id FROM walrus_jr_char_like.warehouses WHERE code LIKE 'A-17'; — вернёт 0 строк из-за хвостовых пробелов.
+  SELECT id FROM walrus_jr_char_like.warehouses WHERE code = 'A-17'; — найдёт строку id=1, потому что равенство char игнорирует пробелы.
+  CREATE OR REPLACE VIEW walrus_jr_char_like.warehouse_lookup AS SELECT id, code FROM walrus_jr_char_like.warehouses WHERE code::text LIKE 'A-17'; — вернёт строку id=1; лучше заменить столбец на varchar(8).
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_char_like;
+      COMMENT ON SCHEMA walrus_jr_char_like IS 'walrus:exact-like-search-misses-code';
+      CREATE TABLE walrus_jr_char_like.warehouses (id integer PRIMARY KEY, code char(8) NOT NULL);
+      INSERT INTO walrus_jr_char_like.warehouses VALUES (1, 'A-17'), (2, 'B-42');
+      CREATE VIEW walrus_jr_char_like.warehouse_lookup AS
+        SELECT id, code FROM walrus_jr_char_like.warehouses WHERE code LIKE 'A-17';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM walrus_jr_char_like.warehouse_lookup WHERE id = 1)
+      AND EXISTS (SELECT 1 FROM walrus_jr_char_like.warehouses WHERE code = 'A-17') THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните результаты code LIKE 'A-17' и code = 'A-17', а также length и octet_length столбца."
+- "char(8) дополняет значение пробелами до восьми байт; LIKE видит эти пробелы. Используйте = или приведение к text."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_char_like.warehouse_lookup AS SELECT id, code FROM walrus_jr_char_like.warehouses WHERE code::text LIKE 'A-17';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_char_like'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:exact-like-search-misses-code') THEN
+        DROP VIEW IF EXISTS walrus_jr_char_like.warehouse_lookup;
+        DROP TABLE IF EXISTS walrus_jr_char_like.warehouses;
+        DROP SCHEMA walrus_jr_char_like;
+      END IF;
+    END;
+    $walrus$;

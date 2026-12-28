@@ -1,0 +1,73 @@
+# Walrus :: junior OPS, восстановление data-only дампа в непустую таблицу даёт дубли
+
+id: 138
+grade: junior
+category: ops-incident
+title: restore-duplicates-rows-into-existing-db
+description: "После восстановления дампа /var/lib/postgresql/walrus_jr_restore/backup.sql в базу walrus_jr_restore_db таблица walrus_jr_restore.events содержит 4 строки, хотя в дампе всего две записи id=1 и id=2; ожидалось ровно две строки после восстановления."
+solution: |
+  Почему возникает. Дамп создан в режиме data-only с командами INSERT и рассчитан на загрузку в пустую таблицу. В таблице walrus_jr_restore.events уже были строки id=1 и id=2 (они же попали в дамп), а ограничения уникальности на id нет. Повторный запуск psql -f backup.sql просто добавил ещё две такие же строки, поэтому их стало четыре. При этом сам скрипт восстановления не очистил цель и не проверил итоговое количество записей.
+
+  Как исправить. Проверьте дубли запросом с GROUP BY id HAVING count(*) > 1. Для восстановления используйте чистую цель: очистите таблицу командой TRUNCATE walrus_jr_restore.events; и затем загрузите дамп psql -X -d walrus_jr_restore_db -v ON_ERROR_STOP=1 -f /var/lib/postgresql/walrus_jr_restore/backup.sql;. После этого убедитесь, что строк ровно две и id не повторяются. В реальной эксплуатации надёжнее восстанавливать дамп в отдельную пустую базу, проверять данные и только потом переключать приложение.
+
+  Как не допустить. В регламенте восстановления зафиксируйте, что цель должна быть пустой, а дамп и его тип (full/data-only) должны соответствовать процедуре. Для data-only дампов делайте TRUNCATE или загружайте в новую БД; используйте --single-transaction и ON_ERROR_STOP, чтобы не получить частичное состояние. После восстановления автоматически сверяйте количество строк и контрольные суммы, а ограничения уникальности должны не давать дублям появляться даже при ошибке оператора.
+
+  Полезные команды.
+  SELECT id, name FROM walrus_jr_restore.events ORDER BY id; — покажет четыре строки с повторяющимися id=1 и id=2.
+  SELECT id, count(*) FROM walrus_jr_restore.events GROUP BY id HAVING count(*) > 1; — найдёт дублирующиеся идентификаторы.
+  TRUNCATE walrus_jr_restore.events; — очистит таблицу перед чистым восстановлением.
+  su postgres -c 'psql -X -d walrus_jr_restore_db -v ON_ERROR_STOP=1 -f /var/lib/postgresql/walrus_jr_restore/backup.sql' — загрузит две строки из дампа в пустую таблицу.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_restore_db';
+    DROP DATABASE IF EXISTS walrus_jr_restore_db WITH (FORCE);
+    CREATE DATABASE walrus_jr_restore_db;
+    SQL
+    su postgres -c 'psql -X -q -d walrus_jr_restore_db -v ON_ERROR_STOP=1' <<'SQL'
+    CREATE SCHEMA walrus_jr_restore;
+    CREATE TABLE walrus_jr_restore.events (id integer NOT NULL, name text NOT NULL);
+    INSERT INTO walrus_jr_restore.events VALUES (1, 'created'), (2, 'paid');
+    SQL
+    su postgres -c 'mkdir -p /var/lib/postgresql/walrus_jr_restore'
+    su postgres -c 'pg_dump --data-only --inserts -d walrus_jr_restore_db -f /var/lib/postgresql/walrus_jr_restore/backup.sql'
+    su postgres -c 'psql -X -q -d walrus_jr_restore_db -v ON_ERROR_STOP=1 -f /var/lib/postgresql/walrus_jr_restore/backup.sql > /var/lib/postgresql/walrus_jr_restore/restore.log 2>&1'
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(su postgres -c "psql -X -d walrus_jr_restore_db -tAc 'SELECT count(*) - count(DISTINCT id) FROM walrus_jr_restore.events'" 2>&1) || true
+    case "$out" in
+      ''|*[!0-9]*) echo false ;;
+      *) if [ "$out" -gt 0 ]; then echo true; else echo false; fi ;;
+    esac
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите строки таблицы и дамп: SELECT id, name FROM walrus_jr_restore.events ORDER BY id; и grep INSERT /var/lib/postgresql/walrus_jr_restore/backup.sql."
+- "В дампе только две вставки, а таблица уже не пуста: восстановление поверх существующих данных добавило дубли. Восстановление нужно делать в чистую базу или предварительно очистить таблицу."
+- "Проверочный ремонт: TRUNCATE walrus_jr_restore.events; затем загрузите /var/lib/postgresql/walrus_jr_restore/backup.sql в walrus_jr_restore_db и пересчитайте строки."
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_restore
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_restore
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_restore
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_restore_db';
+    DROP DATABASE IF EXISTS walrus_jr_restore_db WITH (FORCE);
+    SQL

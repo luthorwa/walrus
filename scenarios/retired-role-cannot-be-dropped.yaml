@@ -1,0 +1,93 @@
+# Walrus :: middle OPS, DROP ROLE блокируют зависимости
+
+id: 171
+grade: middle
+category: ops-incident
+title: retired-role-cannot-be-dropped
+description: "Попытка вывести из эксплуатации роль walrus_mid_legacy_user командой DROP ROLE завершается ошибкой role ... cannot be dropped because some objects depend on it, хотя активных сессий под ролью нет; в walrus_mid_role_retire.retire_log осталась запись 2BP01, а роль всё ещё существует."
+solution: |
+  Почему возникает. PostgreSQL хранит в pg_shdepend сведения о владении объектами и выданных роли привилегиях. Роль walrus_mid_legacy_user владеет таблицей import_queue и имеет права SELECT/INSERT на таблицу audit в схеме walrus_mid_role_retire. Пока такие зависимости существуют, DROP ROLE отклоняется ошибкой dependent_objects_still_exist (SQLSTATE 2BP01), даже если роль давно не используется и активных сессий нет.
+
+  Как исправить. Посмотрите журнал retire_log и зависимости роли: SELECT sqlstate, message FROM walrus_mid_role_retire.retire_log ORDER BY id DESC; SELECT * FROM pg_shdepend WHERE refobjid = 'walrus_mid_legacy_user'::regrole;. Если объекты, которыми владеет роль, можно удалить, выполните в этой базе DROP OWNED BY walrus_mid_legacy_user; — команда удалит принадлежащие роли объекты и отзовёт выданные ей привилегии. Затем повторите DROP ROLE walrus_mid_legacy_user; и убедитесь, что роль исчезла из pg_roles. Если таблица import_queue должна остаться, сначала смените владельца: REASSIGN OWNED BY walrus_mid_legacy_user TO postgres; затем отдельно отзовите права на audit через REVOKE и только после этого удаляйте роль. Если зависимости есть в нескольких базах, REASSIGN OWNED/DROP OWNED нужно выполнить в каждой из них.
+
+  Как не допустить. Ведите реестр сервисных и миграционных ролей и фиксируйте, какие объекты им принадлежат. При выводе роли из эксплуатации заранее передавайте владение объектами и отзывайте привилегии, а не удаляйте роль вслепую. Не выдавайте ролям права и владение «на время» без плана очистки; проверяйте зависимости через pg_shdepend и добавляйте удаление ролей в чек-лист после миграций.
+
+  Полезные команды.
+  SELECT sqlstate, message FROM walrus_mid_role_retire.retire_log ORDER BY id DESC; — покажет сохранённую ошибку зависимостей роли.
+  SELECT c.relname, pg_get_userbyid(c.relowner) AS owner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'walrus_mid_role_retire' ORDER BY c.relname; — покажет, чем владеет роль и какие таблицы есть в схеме.
+  DROP OWNED BY walrus_mid_legacy_user; — удалит принадлежащие роли объекты и отзовёт её привилегии в текущей базе.
+  DROP ROLE walrus_mid_legacy_user; — удалит роль после очистки зависимостей.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      msg text;
+      code text;
+    BEGIN
+      PERFORM pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE usename = 'walrus_mid_legacy_user';
+      DROP SCHEMA IF EXISTS walrus_mid_role_retire CASCADE;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_legacy_user') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_legacy_user';
+        EXECUTE 'DROP ROLE walrus_mid_legacy_user';
+      END IF;
+      EXECUTE 'CREATE ROLE walrus_mid_legacy_user NOLOGIN';
+      CREATE SCHEMA walrus_mid_role_retire;
+      COMMENT ON SCHEMA walrus_mid_role_retire IS 'walrus:retired-role-cannot-be-dropped';
+      CREATE TABLE walrus_mid_role_retire.import_queue (
+        id integer PRIMARY KEY,
+        payload text NOT NULL
+      );
+      INSERT INTO walrus_mid_role_retire.import_queue VALUES (1, 'legacy batch');
+      ALTER TABLE walrus_mid_role_retire.import_queue OWNER TO walrus_mid_legacy_user;
+      CREATE TABLE walrus_mid_role_retire.audit (
+        id integer PRIMARY KEY,
+        note text NOT NULL
+      );
+      INSERT INTO walrus_mid_role_retire.audit VALUES (1, 'started');
+      GRANT SELECT, INSERT ON walrus_mid_role_retire.audit TO walrus_mid_legacy_user;
+      CREATE TABLE walrus_mid_role_retire.retire_log (
+        id serial PRIMARY KEY,
+        sqlstate text NOT NULL,
+        message text NOT NULL
+      );
+      BEGIN
+        EXECUTE 'DROP ROLE walrus_mid_legacy_user';
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, code = RETURNED_SQLSTATE;
+        INSERT INTO walrus_mid_role_retire.retire_log(sqlstate, message)
+        VALUES (code, msg);
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_legacy_user'
+    ) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите retire_log и зависимости роли через pg_shdepend, а также владельцев таблиц и ACL в схеме walrus_mid_role_retire."
+- "Роль владеет таблицей import_queue и имеет привилегии на audit; PostgreSQL не позволяет удалить роль, пока в базе остаются такие зависимости."
+- "Проверочный ремонт: DROP OWNED BY walrus_mid_legacy_user; (или REASSIGN OWNED ... TO postgres и отдельный REVOKE прав), затем DROP ROLE walrus_mid_legacy_user;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      PERFORM pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE usename = 'walrus_mid_legacy_user';
+      DROP SCHEMA IF EXISTS walrus_mid_role_retire CASCADE;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_legacy_user') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_legacy_user';
+        EXECUTE 'DROP ROLE walrus_mid_legacy_user';
+      END IF;
+    END;
+    $walrus$;

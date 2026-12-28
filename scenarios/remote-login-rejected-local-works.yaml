@@ -1,0 +1,78 @@
+# Walrus :: middle OPS, pg_hba отклоняет TCP-вход, хотя локальный сокет пускает
+
+id: 133
+grade: middle
+category: ops-incident
+title: remote-login-rejected-local-works
+description: "Подключение к postgres под ролью walrus_jr_hba_login через unix-сокет проходит, а такое же подключение по 127.0.0.1 с тем же паролем отклоняется с ошибкой pg_hba.conf rejects connection for host \"127.0.0.1\"; ожидалось, что роль сможет работать по TCP."
+solution: |
+  Почему возникает. PostgreSQL выбирает правило аутентификации из pg_hba.conf по первому совпадению типа подключения, базы, пользователя и адреса. В начало файла добавлено правило reject для пользователя walrus_jr_hba_login с адреса 127.0.0.1, поэтому TCP-подключение отклоняется ещё до проверки пароля. Локальный сокет подпадает под более раннее правило local ... trust и до host-правила не доходит, поэтому через сокет вход работает.
+
+  Как исправить. Посмотрите путь к файлу через SHOW hba_file; и список действующих правил в pg_hba_file_rules, найдите строку reject для роли и адреса 127.0.0.1. Удалите это правило или добавьте выше него разрешающее host-правило для нужной базы и роли с методом scram-sha-256. После правки выполните SELECT pg_reload_conf(); на затронутом узле и проверьте подключение по TCP через psql. Если файл управляется Patroni/конфиг-менеджментом, внесите изменение в источник конфигурации и раскатайте на все узлы, а не только на текущий primary.
+
+  Как не допустить. Храните pg_hba.conf в системе управления конфигурацией и не допускайте расхождений между узлами после failover. Перед reload проверяйте синтаксис через pg_hba_file_rules (колонка error должна быть пустой) и порядок правил, а в ревью изменений доступа проверяйте, что новые reject-правила не перекрывают нужные роли и сети. Добавьте тест подключения по TCP и через сокет под сервисной ролью.
+
+  Полезные команды.
+  SHOW hba_file; — покажет путь к действующему файлу pg_hba.conf.
+  SELECT line_number, type, database, user_name, address, auth_method, error FROM pg_hba_file_rules ORDER BY line_number; — покажет порядок правил и правило reject для роли.
+  SELECT pg_reload_conf(); — перечитает pg_hba.conf после удаления или правки правила.
+  PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -U walrus_jr_hba_login -d postgres -c 'select 1'; — проверит TCP-подключение после ремонта.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_hba_login';
+    DROP ROLE IF EXISTS walrus_jr_hba_login;
+    CREATE ROLE walrus_jr_hba_login LOGIN PASSWORD 'walrus';
+    SQL
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'hba=$(psql -X -At -d postgres -c "show hba_file")
+    if ! grep -q "^# walrus:remote-login-rejected$" "$hba"; then
+      { printf "%s\n%s\n" "# walrus:remote-login-rejected" "host all walrus_jr_hba_login 127.0.0.1/32 reject"; cat "$hba"; } > "$hba.tmp"
+      chmod 600 "$hba.tmp"
+      mv "$hba.tmp" "$hba"
+    fi
+    psql -X -q -d postgres -c "select pg_reload_conf()" >/dev/null'
+    sleep 1
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    local_out=$(su postgres -c "psql -X -U walrus_jr_hba_login -d postgres -tAc 'select 1'" 2>&1) || true
+    remote_out=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -U walrus_jr_hba_login -d postgres -tAc 'select 1' 2>&1) || true
+    if [ "$local_out" = "1" ] && printf '%s' "$remote_out" | grep -q 'pg_hba.conf'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните локальный и TCP-вход под ролью и посмотрите правила: SELECT line_number, type, database, user_name, address, auth_method FROM pg_hba_file_rules;"
+- "pg_hba.conf читается сверху вниз, срабатывает первое подходящее правило. Перед общим host-правилом для роли стоит reject, а локальный сокет идёт по local trust."
+- "Проверочный ремонт: удалите строки '# walrus:remote-login-rejected' и 'host all walrus_jr_hba_login 127.0.0.1/32 reject' из файла из SHOW hba_file; затем SELECT pg_reload_conf();"
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    su postgres -c 'hba=$(psql -X -At -d postgres -c "show hba_file"); sed -i "/^# walrus:remote-login-rejected$/d; /^host all walrus_jr_hba_login 127\.0\.0\.1\/32 reject$/d" "$hba"; psql -X -q -d postgres -c "select pg_reload_conf()" >/dev/null'
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    su postgres -c 'hba=$(psql -X -At -d postgres -c "show hba_file"); sed -i "/^# walrus:remote-login-rejected$/d; /^host all walrus_jr_hba_login 127\.0\.0\.1\/32 reject$/d" "$hba"; psql -X -q -d postgres -c "select pg_reload_conf()" >/dev/null'
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    su postgres -c 'hba=$(psql -X -At -d postgres -c "show hba_file"); sed -i "/^# walrus:remote-login-rejected$/d; /^host all walrus_jr_hba_login 127\.0\.0\.1\/32 reject$/d" "$hba"; psql -X -q -d postgres -c "select pg_reload_conf()" >/dev/null'
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'walrus_jr_hba_login';
+    DROP ROLE IF EXISTS walrus_jr_hba_login;
+    SQL

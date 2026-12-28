@@ -1,0 +1,60 @@
+# Walrus :: junior OPS, вход в сервер проходит, а CONNECT на базу отозван
+
+id: 132
+grade: junior
+category: ops-incident
+title: login-succeeds-database-access-denied
+description: "Подключение под ролью walrus_jr_db_login к базе walrus_jr_no_connect по 127.0.0.1 с корректным паролем завершается FATAL: permission denied for database \"walrus_jr_no_connect\", хотя вход в базу postgres под той же ролью проходит; ожидался доступ к walrus_jr_no_connect."
+solution: |
+  Почему возникает. После успешной аутентификации PostgreSQL проверяет привилегию CONNECT на выбранную базу. У новой базы по умолчанию CONNECT есть у PUBLIC, но в этом сценарии её отозвали у PUBLIC и не выдали роли walrus_jr_db_login. Поэтому сервер пускает роль в систему, но подключение именно к walrus_jr_no_connect отклоняет ошибкой permission denied for database. Вход в postgres при этом работает, потому что там права другие.
+
+  Как исправить. Проверьте `has_database_privilege('walrus_jr_db_login', 'walrus_jr_no_connect', 'CONNECT')` и содержимое pg_database.datacl. Выдайте точечное право: GRANT CONNECT ON DATABASE walrus_jr_no_connect TO walrus_jr_db_login;. После этого повторите psql-подключение к walrus_jr_no_connect и убедитесь, что запрос SELECT current_database() выполняется. Не возвращайте CONNECT для PUBLIC без необходимости: лучше управлять доступом через отдельные роли или группы.
+
+  Как не допустить. Включайте в провижининг новых баз явные GRANT CONNECT для прикладных ролей и проверяйте их в тестах подключения под реальной ролью. Помните, что REVOKE у PUBLIC действует на всех, а права на таблицы без CONNECT на базу бесполезны. Мониторьте ошибки подключения в логах и храните матрицу доступов к базам в одном месте.
+
+  Полезные команды.
+  PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -U walrus_jr_db_login -d walrus_jr_no_connect -c 'select current_database()'; — воспроизведёт permission denied for database.
+  SELECT has_database_privilege('walrus_jr_db_login', 'walrus_jr_no_connect', 'CONNECT') AS can_connect, datacl FROM pg_database WHERE datname = 'walrus_jr_no_connect'; — покажет отсутствие CONNECT и текущий ACL базы.
+  GRANT CONNECT ON DATABASE walrus_jr_no_connect TO walrus_jr_db_login; — выдаст роли право на подключение к базе.
+  SELECT has_database_privilege('walrus_jr_db_login', 'walrus_jr_no_connect', 'CONNECT'); — после ремонта должен вернуть true.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE datname = 'walrus_jr_no_connect' OR usename = 'walrus_jr_db_login';
+    DROP DATABASE IF EXISTS walrus_jr_no_connect WITH (FORCE);
+    DROP ROLE IF EXISTS walrus_jr_db_login;
+    CREATE ROLE walrus_jr_db_login LOGIN PASSWORD 'walrus';
+    CREATE DATABASE walrus_jr_no_connect;
+    REVOKE CONNECT ON DATABASE walrus_jr_no_connect FROM PUBLIC;
+    SQL
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(PGPASSWORD=walrus psql -X -w -h 127.0.0.1 -U walrus_jr_db_login -d walrus_jr_no_connect -tAc 'select current_database()' 2>&1) && { echo false; exit 0; }
+    if printf '%s' "$out" | grep -q 'permission denied for database'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Проверьте право CONNECT: SELECT has_database_privilege('walrus_jr_db_login', 'walrus_jr_no_connect', 'CONNECT'); и ACL базы в pg_database.datacl."
+- "Аутентификация проходит (вход в postgres работает), но у PUBLIC на новой базе отозван CONNECT, а роли его не выдали."
+- "Проверочный ремонт: GRANT CONNECT ON DATABASE walrus_jr_no_connect TO walrus_jr_db_login;"
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE datname = 'walrus_jr_no_connect' OR usename = 'walrus_jr_db_login';
+    DROP DATABASE IF EXISTS walrus_jr_no_connect WITH (FORCE);
+    DROP ROLE IF EXISTS walrus_jr_db_login;
+    SQL

@@ -1,0 +1,73 @@
+# Walrus :: middle SQL, ведущий % в LIKE не использует btree
+
+id: 126
+grade: middle
+category: sql-correctness
+title: contains-search-scans-full-table
+description: "Поиск подстроки кот в представлении walrus_jr_leading_like.cat_search читает все 20000 статей Seq Scan, хотя у таблицы articles есть индекс по title; ожидалось чтение только подходящих 10 строк."
+solution: |
+  Почему возникает. Шаблон LIKE '%кот%' начинается с символа %, то есть требует совпадения в любой позиции строки. Обычный btree-индекс по title упорядочен с начала значения и не может искать по середине, поэтому планировщик выбирает Seq Scan.
+
+  Как исправить. Для поиска по подстроке подключите расширение pg_trgm и создайте GIN-индекс с классом операторов gin_trgm_ops: CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE INDEX articles_title_trgm_idx ON walrus_jr_leading_like.articles USING gin (title gin_trgm_ops);. После ANALYZE проверьте EXPLAIN: для '%кот%' должен появиться Bitmap Index Scan/Heap Scan вместо Seq Scan. Для полнотекстового поиска слов можно использовать tsvector и GIN, но для произвольной подстроки подходит триграммный индекс.
+
+  Как не допустить. Не рассчитывайте, что обычный btree ускорит '%подстрока%'; для таких запросов заранее проектируйте pg_trgm или FTS. Ограничивайте длину пользовательского запроса, следите за размером GIN-индекса и проверяйте план на боевом объёме.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_jr_leading_like.cat_search'::regclass, true); — покажет условие LIKE '%кот%'.
+  EXPLAIN (COSTS ON) SELECT id, title FROM walrus_jr_leading_like.cat_search; — покажет Seq Scan по articles.
+  SELECT walrus_jr_leading_like.plan_node(); — вернёт Seq Scan до триграммного индекса и Bitmap Heap Scan после него.
+  CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE INDEX articles_title_trgm_idx ON walrus_jr_leading_like.articles USING gin (title gin_trgm_ops); ANALYZE walrus_jr_leading_like.articles; — включит индексный поиск подстроки через триграммы.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_leading_like;
+      COMMENT ON SCHEMA walrus_jr_leading_like IS 'walrus:contains-search-scans-full-table';
+      CREATE TABLE walrus_jr_leading_like.articles (id integer PRIMARY KEY, title text NOT NULL, body text NOT NULL);
+      INSERT INTO walrus_jr_leading_like.articles
+      SELECT g,
+             'Статья ' || g || CASE WHEN g % 2000 = 0 THEN ' про кот' ELSE ' про собак' END,
+             repeat(md5(g::text), 8)
+      FROM generate_series(1, 20000) AS g;
+      CREATE INDEX articles_title_idx ON walrus_jr_leading_like.articles (title);
+      ANALYZE walrus_jr_leading_like.articles;
+      CREATE VIEW walrus_jr_leading_like.cat_search AS
+        SELECT id, title FROM walrus_jr_leading_like.articles WHERE title LIKE '%кот%';
+      CREATE FUNCTION walrus_jr_leading_like.plan_node() RETURNS text LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id, title FROM walrus_jr_leading_like.cat_search' INTO p;
+        RETURN p->0->'Plan'->>'Node Type';
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: SELECT walrus_jr_leading_like.plan_node();
+  expect: "Seq Scan"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите шаблон LIKE и определение обычного индекса articles_title_idx. Выполните EXPLAIN."
+- "Ведущий % не даёт использовать btree. Для произвольной подстроки нужен триграммный индекс pg_trgm (gin_trgm_ops)."
+- "Проверочный ремонт: CREATE EXTENSION IF NOT EXISTS pg_trgm; CREATE INDEX articles_title_trgm_idx ON walrus_jr_leading_like.articles USING gin (title gin_trgm_ops); ANALYZE walrus_jr_leading_like.articles;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_leading_like'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:contains-search-scans-full-table') THEN
+        DROP VIEW IF EXISTS walrus_jr_leading_like.cat_search;
+        DROP FUNCTION IF EXISTS walrus_jr_leading_like.plan_node();
+        DROP TABLE IF EXISTS walrus_jr_leading_like.articles;
+        DROP SCHEMA walrus_jr_leading_like;
+      END IF;
+      DROP EXTENSION IF EXISTS pg_trgm;
+    END;
+    $walrus$;

@@ -1,0 +1,215 @@
+# Walrus :: middle OPS, задержка применения WAL на репликах
+
+id: 172
+grade: middle
+category: ops-incident
+title: replica-reads-miss-fresh-write
+description: "После вставки заказа id=1 в walrus_mid_replica_delay.orders на primary SELECT count(*) к этой таблице на обеих репликах сразу возвращает 0, хотя pg_stat_replication показывает state = streaming и replay_lag около 60 секунд; ожидалось, что строка появится на репликах в течение нескольких секунд."
+solution: |
+  Почему возникает. На обеих репликах через ALTER SYSTEM задан параметр recovery_min_apply_delay = '60s'. WAL от primary принимается и записывается своевременно, соединение остаётся streaming, но процесс восстановления намеренно задерживает применение каждого коммита на 60 секунд относительно времени его фиксации на primary. Поэтому свежая строка не видна на репликах, а в pg_stat_replication растёт replay_lag примерно до 60 секунд.
+
+  Как исправить. Сравните видимость строки на primary и репликах и проверьте состояние репликации: SELECT application_name, state, replay_lag FROM pg_stat_replication;. Затем на каждой реплике посмотрите SHOW recovery_min_apply_delay и источник в pg_settings. Если задержка не нужна, сбросьте её на обеих репликах: ALTER SYSTEM RESET recovery_min_apply_delay; SELECT pg_reload_conf();. Дождитесь, пока SHOW recovery_min_apply_delay вернёт 0, и проверьте, что строка появилась на репликах, а replay_lag снизился. Параметр имеет контекст sighup, перезапуск PostgreSQL не требуется.
+
+  Как не допустить. Не включайте recovery_min_apply_delay на рабочих репликах без явной необходимости: задержка полезна только для защиты от ошибочных операций и должна быть согласована с RPO/RTO. Храните настройки реплик в конфигурационном менеджменте и проверяйте обе реплики, а не только primary. Алертите на стабильно высокий replay_lag и проверяйте, что после плановых изменений задержка снята на всех узлах.
+
+  Полезные команды.
+  SELECT application_name, state, replay_lag FROM pg_stat_replication; — покажет streaming-реплики с задержкой применения около 60 секунд.
+  SHOW recovery_min_apply_delay; — на реплике покажет заданную задержку, например 60s.
+  SELECT setting, source FROM pg_settings WHERE name = 'recovery_min_apply_delay'; — покажет числовое значение в миллисекундах и источник в postgresql.auto.conf.
+  ALTER SYSTEM RESET recovery_min_apply_delay; SELECT pg_reload_conf(); — сбросит задержку на реплике без перезапуска; выполните на обеих репликах.
+inject:
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET recovery_min_apply_delay;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'\"" 2>/dev/null || true)
+      if [ "${value:-1}" = "0" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET recovery_min_apply_delay;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'\"" 2>/dev/null || true)
+      if [ "${value:-1}" = "0" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP SCHEMA IF EXISTS walrus_mid_replica_delay CASCADE;
+    SQL
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    for i in $(seq 1 30); do
+      present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+      if [ "$present" = "f" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    for i in $(seq 1 30); do
+      present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+      if [ "$present" = "f" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    CREATE SCHEMA walrus_mid_replica_delay;
+    COMMENT ON SCHEMA walrus_mid_replica_delay IS 'walrus:replica-reads-miss-fresh-write';
+    CREATE TABLE walrus_mid_replica_delay.orders (
+      id integer PRIMARY KEY,
+      note text NOT NULL
+    );
+    SQL
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    for i in $(seq 1 30); do
+      present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+      if [ "$present" = "t" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    for i in $(seq 1 30); do
+      present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+      if [ "$present" = "t" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM SET recovery_min_apply_delay = '60s';
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'\"" 2>/dev/null || true)
+      if [ "${value:-0}" = "60000" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM SET recovery_min_apply_delay = '60s';
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'\"" 2>/dev/null || true)
+      if [ "${value:-0}" = "60000" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    INSERT INTO walrus_mid_replica_delay.orders VALUES (1, 'fresh');
+    SQL
+detect:
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+    if [ "$present" != "t" ]; then
+      echo false
+      exit 0
+    fi
+    count=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM walrus_mid_replica_delay.orders WHERE id = 1\"" 2>/dev/null || true)
+    if [ "$count" = "1" ]; then
+      echo false
+    else
+      echo true
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+    if [ "$present" != "t" ]; then
+      echo false
+      exit 0
+    fi
+    count=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM walrus_mid_replica_delay.orders WHERE id = 1\"" 2>/dev/null || true)
+    if [ "$count" = "1" ]; then
+      echo false
+    else
+      echo true
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните видимость заказа id=1 в walrus_mid_replica_delay.orders на primary и обеих репликах, а также посмотрите pg_stat_replication (state, replay_lag)."
+- "Репликация остаётся streaming, но replay_lag стабильно около 60 секунд; проверьте на обеих репликах recovery-параметры, в частности recovery_min_apply_delay."
+- "Проверочный ремонт: на каждой реплике выполните ALTER SYSTEM RESET recovery_min_apply_delay; SELECT pg_reload_conf(); и проверьте, что SHOW recovery_min_apply_delay возвращает 0."
+resolve:
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET recovery_min_apply_delay;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'\"" 2>/dev/null || true)
+      if [ "${value:-1}" = "0" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET recovery_min_apply_delay;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c \"SELECT setting FROM pg_settings WHERE name = 'recovery_min_apply_delay'\"" 2>/dev/null || true)
+      if [ "${value:-1}" = "0" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP SCHEMA IF EXISTS walrus_mid_replica_delay CASCADE;
+    SQL
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    for i in $(seq 1 30); do
+      present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+      if [ "$present" = "f" ]; then break; fi
+      sleep 1
+    done
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    for i in $(seq 1 30); do
+      present=$(su postgres -c "psql -X -At -d postgres -c \"SELECT to_regclass('walrus_mid_replica_delay.orders') IS NOT NULL\"" 2>/dev/null || true)
+      if [ "$present" = "f" ]; then break; fi
+      sleep 1
+    done

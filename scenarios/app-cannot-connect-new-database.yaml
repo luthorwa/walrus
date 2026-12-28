@@ -1,0 +1,99 @@
+# Walrus :: middle OPS, исчерпан лимит подключений к базе
+
+id: 179
+grade: middle
+category: ops-incident
+title: app-cannot-connect-new-database
+description: "Приложение под ролью walrus_mid_limit_app не может подключиться к базе walrus_mid_db_limit по 127.0.0.1 и получает FATAL: too many connections for database \"walrus_mid_db_limit\", хотя приложение не открывает пул и ожидает одно соединение; в pg_stat_activity к этой базе висит одно давнее соединение с application_name = 'walrus_mid_limit_holder'."
+solution: |
+  Почему возникает. У базы walrus_mid_db_limit установлен параметр CONNECTION LIMIT 1. Он ограничивает число одновременных подключений к базе (суперпользователи его обходят, но обычная роль walrus_mid_limit_app — нет). Одно давнее соединение walrus_mid_limit_holder уже занимает единственный слот, поэтому любая новая попытка подключения приложения отклоняется с FATAL: too many connections for database. Приложение при этом не виновато в утечке пула: лимит просто слишком мал.
+
+  Как исправить. Проверьте лимит и текущие подключения: SELECT datname, datconnlimit FROM pg_database WHERE datname = 'walrus_mid_db_limit'; SELECT pid, usename, application_name, state FROM pg_stat_activity WHERE datname = 'walrus_mid_db_limit';. Если ограничение было задано ошибочно, поднимите его или снимите: ALTER DATABASE walrus_mid_db_limit CONNECTION LIMIT -1; (минус единица означает отсутствие лимита). При необходимости завершите зависшее соединение через pg_terminate_backend(pid), но не полагайтесь только на это: без снятия лимита следующее подключение снова займёт единственный слот. Проверьте, что приложение успешно подключается и выполняет SELECT 1.
+
+  Как не допустить. Не задавайте базе лимит меньше ожидаемого числа подключений приложения с учётом служебных и миграционных сессий; согласуйте datconnlimit с размером пула и запасом. Отслеживайте отказы подключения с слишком большим числом соединений и зависшие сессии, а лимиты баз храните в управляемой миграции и проверяйте после развёртывания. Помните, что CONNECTION LIMIT — это не замена контролю пула в приложении.
+
+  Полезные команды.
+  SELECT datname, datconnlimit FROM pg_database WHERE datname = 'walrus_mid_db_limit'; — покажет лимит 1.
+  SELECT pid, usename, application_name, state FROM pg_stat_activity WHERE datname = 'walrus_mid_db_limit'; — покажет занявший слот walrus_mid_limit_holder.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_limit_app -d walrus_mid_db_limit -c 'SELECT 1;' — воспроизведёт ошибку too many connections.
+  ALTER DATABASE walrus_mid_db_limit CONNECTION LIMIT -1; — снимет ограничение на число подключений к базе.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE datname = 'walrus_mid_db_limit' OR usename = 'walrus_mid_limit_app';
+    DROP DATABASE IF EXISTS walrus_mid_db_limit WITH (FORCE);
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_limit_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_limit_app';
+        EXECUTE 'DROP ROLE walrus_mid_limit_app';
+      END IF;
+    END
+    $do$;
+    CREATE ROLE walrus_mid_limit_app LOGIN PASSWORD 'walrus';
+    CREATE DATABASE walrus_mid_db_limit OWNER postgres;
+    ALTER DATABASE walrus_mid_db_limit CONNECTION LIMIT 1;
+    GRANT CONNECT ON DATABASE walrus_mid_db_limit TO walrus_mid_limit_app;
+    SQL
+    su postgres -c 'setsid env PGPASSWORD=walrus PGAPPNAME=walrus_mid_limit_holder psql -X -q -w -h 127.0.0.1 -U walrus_mid_limit_app -d walrus_mid_db_limit -c "SELECT pg_sleep(120)" >/dev/null 2>&1 &'
+    ok=0
+    for i in $(seq 1 30); do
+      count=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_stat_activity WHERE datname = 'walrus_mid_db_limit' AND application_name = 'walrus_mid_limit_holder'\"" 2>/dev/null || true)
+      if [ "$count" = "1" ]; then ok=1; break; fi
+      sleep 0.2
+    done
+    if [ "$ok" != "1" ]; then
+      echo "не удалось открыть удерживающее подключение walrus_mid_limit_holder" >&2
+      exit 1
+    fi
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    role=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_roles WHERE rolname = 'walrus_mid_limit_app'\"" 2>/dev/null || true)
+    db=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_database WHERE datname = 'walrus_mid_db_limit'\"" 2>/dev/null || true)
+    if [ "$role" != "1" ] || [ "$db" != "1" ]; then
+      echo false
+      exit 0
+    fi
+    PGPASSWORD=walrus psql -X -q -w -h 127.0.0.1 -U walrus_mid_limit_app \
+      -d walrus_mid_db_limit -c 'SELECT pg_sleep(1.5)' >/dev/null 2>&1 &
+    holder=$!
+    sleep 0.4
+    out=$(PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 -U walrus_mid_limit_app \
+      -d walrus_mid_db_limit -c 'SELECT 1' 2>&1 || true)
+    wait "$holder" 2>/dev/null || true
+    if printf '%s' "$out" | grep -q 'too many connections for database "walrus_mid_db_limit"'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Проверьте лимит подключений базы walrus_mid_db_limit в pg_database.datconnlimit и список её сессий в pg_stat_activity, затем попробуйте подключиться под ролью приложения."
+- "У базы стоит CONNECTION LIMIT 1, и единственный слот занят давним соединением walrus_mid_limit_holder, поэтому новое подключение получает too many connections for database."
+- "Проверочный ремонт: ALTER DATABASE walrus_mid_db_limit CONNECTION LIMIT -1; (при необходимости завершите зависшую сессию через pg_terminate_backend) и убедитесь, что приложение подключается."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE datname = 'walrus_mid_db_limit' OR usename = 'walrus_mid_limit_app';
+    DROP DATABASE IF EXISTS walrus_mid_db_limit WITH (FORCE);
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_limit_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_limit_app';
+        EXECUTE 'DROP ROLE walrus_mid_limit_app';
+      END IF;
+    END
+    $do$;
+    SQL

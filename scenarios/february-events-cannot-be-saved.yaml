@@ -1,0 +1,79 @@
+# Walrus :: middle SQL, отсутствующая секция для нового месяца
+
+id: 148
+grade: middle
+category: sql-correctness
+title: february-events-cannot-be-saved
+description: "Вставка события id=2 за 10 февраля в секционированную таблицу walrus_mid_partition.events падает с ошибкой no partition of relation \"events\" found for row, хотя январская строка id=1 вставляется нормально; ожидалось, что февральское событие сохранится."
+solution: |
+  Почему возникает. Таблица events секционирована по диапазонам occurred_on и имеет только секцию за январь 2026 года. Маршрутизация строки проверяет границы существующих секций; для 10 февраля 2026 подходящей секции нет, а DEFAULT-секция не создана, поэтому PostgreSQL отклоняет INSERT ошибкой no partition of relation "events" found for row.
+
+  Как исправить. Посмотрите список секций и их границы через pg_inherits и pg_get_expr(relpartbound, oid), а также текст ошибки в import_log. Создайте недостающую секцию: CREATE TABLE walrus_mid_partition.events_2026_02 PARTITION OF walrus_mid_partition.events FOR VALUES FROM ('2026-02-01') TO ('2026-03-01');. После этого повторите вставку события id=2 за 10 февраля — оно должно попасть в новую секцию, и SELECT по родительской таблице вернёт обе строки. Если заранее неизвестны месяцы, можно добавить DEFAULT-секцию, но тогда новые месяцы будут попадать в неё до создания отдельной секции.
+
+  Как не допустить. Автоматизируйте создание секций заранее, например за несколько месяцев вперёд, и мониторьте наличие секций на будущие даты. Добавляйте миграции секций в релизный календарь и проверяйте вставку граничных дат в тестах. DEFAULT-секцию используйте осознанно и не забывайте переносить из неё данные при создании основной секции, иначе отчёты по секциям могут стать неверными.
+
+  Полезные команды.
+  SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'walrus_mid_partition.events'::regclass; — покажет существующие секции и их диапазоны.
+  SELECT sqlstate, message FROM walrus_mid_partition.import_log ORDER BY id DESC; — покажет ошибку отсутствующей секции для февраля.
+  CREATE TABLE walrus_mid_partition.events_2026_02 PARTITION OF walrus_mid_partition.events FOR VALUES FROM ('2026-02-01') TO ('2026-03-01'); — создаст февральскую секцию.
+  INSERT INTO walrus_mid_partition.events (id, occurred_on) VALUES (2, DATE '2026-02-10'); — повторит импорт и сохранит событие.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      msg text;
+      code text;
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_partition CASCADE;
+      CREATE SCHEMA walrus_mid_partition;
+      COMMENT ON SCHEMA walrus_mid_partition IS 'walrus:february-events-cannot-be-saved';
+      CREATE TABLE walrus_mid_partition.events (
+        id integer NOT NULL,
+        occurred_on date NOT NULL
+      ) PARTITION BY RANGE (occurred_on);
+      CREATE TABLE walrus_mid_partition.events_2026_01 PARTITION OF walrus_mid_partition.events
+        FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+      INSERT INTO walrus_mid_partition.events VALUES (1, DATE '2026-01-15');
+      CREATE TABLE walrus_mid_partition.import_log (
+        id serial PRIMARY KEY,
+        sqlstate text NOT NULL,
+        message text NOT NULL
+      );
+      BEGIN
+        INSERT INTO walrus_mid_partition.events VALUES (2, DATE '2026-02-10');
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, code = RETURNED_SQLSTATE;
+        INSERT INTO walrus_mid_partition.import_log(sqlstate, message) VALUES (code, msg);
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_partition.events') IS NULL THEN 0
+      WHEN NOT EXISTS (SELECT 1 FROM walrus_mid_partition.events WHERE id = 2) THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите список секций events и их границы через pg_inherits, а также ошибку в walrus_mid_partition.import_log."
+- "Для февраля 2026 года нет секции, а DEFAULT-секции нет, поэтому маршрутизация строки завершается ошибкой."
+- "Проверочный ремонт: CREATE TABLE ... events_2026_02 PARTITION OF ... FOR VALUES FROM ('2026-02-01') TO ('2026-03-01'); затем повторите INSERT события id=2."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_partition'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:february-events-cannot-be-saved') THEN
+        DROP SCHEMA walrus_mid_partition CASCADE;
+      END IF;
+    END;
+    $walrus$;

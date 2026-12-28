@@ -1,0 +1,87 @@
+# Walrus :: middle OPS, старый MD5-хеш пароля при scram-sha-256
+
+id: 177
+grade: middle
+category: ops-incident
+title: legacy-app-cannot-authenticate
+description: "Приложение под ролью walrus_mid_legacy_auth не может подключиться к PostgreSQL по 127.0.0.1: на верный пароль сервер отвечает FATAL: password authentication failed for user \"walrus_mid_legacy_auth\", хотя другие роли с тем же способом подключения входят успешно, а роль и пароль были созданы недавно."
+solution: |
+  Почему возникает. В pg_hba.conf для подключений по 127.0.0.1 задан метод scram-sha-256, а у роли walrus_mid_legacy_auth в pg_authid сохранён пароль в старом формате MD5 (rolpassword начинается с md5). Такой хеш мог появиться, если роль создавали или меняли пароль в сессии с password_encryption = 'md5' (например, через SET LOCAL в миграции). Сервер не может проверить MD5-хеш по SCRAM-обмену и отклоняет вход с общей ошибкой password authentication failed, хотя сам пароль верный.
+
+  Как исправить. Убедитесь в причине: посмотрите метод в pg_hba.conf и формат хеша роли SELECT rolname, left(rolpassword, 3) AS hash_prefix FROM pg_authid WHERE rolname = 'walrus_mid_legacy_auth';, а в журнале сервера найдите сообщение о несовпадении метода аутентификации. При действующем password_encryption = 'scram-sha-256' задайте пароль заново: ALTER ROLE walrus_mid_legacy_auth PASSWORD 'walrus';. Команда пересчитает хеш в SCRAM. Проверьте, что префикс стал SCRAM-SHA-, и повторите подключение под ролью — вход должен пройти.
+
+  Как не допустить. Держите password_encryption = 'scram-sha-256' и не переключайте его на md5 в миграциях и временных сессиях. При ротации паролей и переносе ролей проверяйте формат хеша через pg_authid, а не только наличие роли. Если нужен переходный период, заранее обновите пароли ролей под scram и только потом переводите pg_hba.conf на scram-sha-256, чтобы не получить внезапный отказ аутентификации.
+
+  Полезные команды.
+  SELECT rolname, left(rolpassword, 3) AS hash_prefix FROM pg_authid WHERE rolname = 'walrus_mid_legacy_auth'; — покажет md5 для старого хеша.
+  SHOW password_encryption; — покажет текущий алгоритм для новых паролей (scram-sha-256).
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_legacy_auth -d postgres -c 'SELECT 1;' — воспроизведёт ошибку аутентификации до исправления.
+  ALTER ROLE walrus_mid_legacy_auth PASSWORD 'walrus'; — пересчитает пароль по действующему password_encryption, после чего вход заработает.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_legacy_auth';
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_legacy_auth') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_legacy_auth';
+        EXECUTE 'DROP ROLE walrus_mid_legacy_auth';
+      END IF;
+    END
+    $do$;
+    BEGIN;
+    SET LOCAL password_encryption = 'md5';
+    CREATE ROLE walrus_mid_legacy_auth LOGIN PASSWORD 'walrus';
+    COMMIT;
+    SQL
+    prefix=$(su postgres -c "psql -X -At -d postgres -c \"SELECT left(rolpassword, 3) FROM pg_authid WHERE rolname = 'walrus_mid_legacy_auth'\"" 2>/dev/null || true)
+    if [ "$prefix" != "md5" ]; then
+      echo "не удалось создать md5-хеш для walrus_mid_legacy_auth: $prefix" >&2
+      exit 1
+    fi
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    row=$(su postgres -c "psql -X -At -d postgres -c \"SELECT left(rolpassword, 3) FROM pg_authid WHERE rolname = 'walrus_mid_legacy_auth'\"" 2>/dev/null || true)
+    if [ "$row" != "md5" ]; then
+      echo false
+      exit 0
+    fi
+    set +e
+    out=$(PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 -U walrus_mid_legacy_auth -d postgres -c 'SELECT 1' 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'password authentication failed for user "walrus_mid_legacy_auth"'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Попробуйте подключиться под ролью walrus_mid_legacy_auth по 127.0.0.1, сравните поведение с другой ролью и посмотрите формат пароля роли в pg_authid вместе с методом в pg_hba.conf."
+- "Метод входа требует SCRAM, а у роли сохранён MD5-хеш пароля (rolpassword начинается с md5), поэтому проверка пароля завершается ошибкой."
+- "Проверочный ремонт: при password_encryption = scram-sha-256 выполните ALTER ROLE walrus_mid_legacy_auth PASSWORD 'walrus'; и убедитесь, что rolpassword начинается с SCRAM-SHA-, а вход проходит."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_legacy_auth';
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_legacy_auth') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_legacy_auth';
+        EXECUTE 'DROP ROLE walrus_mid_legacy_auth';
+      END IF;
+    END
+    $do$;
+    SQL

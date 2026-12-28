@@ -1,0 +1,69 @@
+# Walrus :: middle SQL, неделя начинается в воскресенье
+
+id: 160
+grade: middle
+category: sql-correctness
+title: weekly-report-shows-previous-week
+description: "В недельном отчёте walrus_mid_week.weekly_totals смена от воскресенья 1 февраля 2026 года отнесена к неделе с началом 26 января, хотя в компании неделя начинается в воскресенье и ожидалась дата 1 февраля."
+solution: |
+  Почему возникает. Функция date_trunc('week', worked_on) в PostgreSQL следует ISO-неделям, которые начинаются с понедельника. Воскресенье 1 февраля 2026 года попадает в ISO-неделю, начавшуюся в понедельник 26 января, поэтому отчёт группирует смену под датой 26 января, а не 1 февраля.
+
+  Как исправить. Посмотрите определение weekly_totals и проверьте результат date_trunc('week', DATE '2026-02-01'). Для недели с воскресенья нужно сдвинуть дату на день вперёд, взять начало ISO-недели и вернуть день назад: (date_trunc('week', worked_on + INTERVAL '1 day') - INTERVAL '1 day')::date. Пересоздайте представление с этим выражением и убедитесь, что week_start для 1 февраля стал 2026-02-01, а для понедельника 2 февраля остался 2026-02-01.
+
+  Как не допустить. Явно фиксируйте в отчёте правило начала недели и покрывайте его тестами на воскресенье, понедельник и границу месяца/года. Не считайте, что date_trunc('week') соответствует принятому в компании календарю: в PostgreSQL это всегда понедельник. Если нужна локализованная неделя, выносите расчёт в отдельную функцию или храните календарь недель.
+
+  Полезные команды.
+  SELECT date_trunc('week', DATE '2026-02-01')::date; — покажет 2026-01-26, понедельник предыдущей ISO-недели.
+  SELECT pg_get_viewdef('walrus_mid_week.weekly_totals'::regclass, true); — покажет используемое выражение date_trunc.
+  CREATE OR REPLACE VIEW walrus_mid_week.weekly_totals AS SELECT (date_trunc('week', worked_on + INTERVAL '1 day') - INTERVAL '1 day')::date AS week_start, sum(hours)::integer AS total_hours FROM walrus_mid_week.shifts GROUP BY 1; — пересчитает неделю с воскресенья.
+  SELECT week_start, total_hours FROM walrus_mid_week.weekly_totals; — проверит, что смена 1 февраля попала в неделю 2026-02-01.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_week CASCADE;
+      CREATE SCHEMA walrus_mid_week;
+      COMMENT ON SCHEMA walrus_mid_week IS 'walrus:weekly-report-shows-previous-week';
+      CREATE TABLE walrus_mid_week.shifts (
+        id integer PRIMARY KEY,
+        worked_on date NOT NULL,
+        hours integer NOT NULL
+      );
+      INSERT INTO walrus_mid_week.shifts VALUES (1, DATE '2026-02-01', 8);
+      CREATE VIEW walrus_mid_week.weekly_totals AS
+        SELECT date_trunc('week', worked_on)::date AS week_start,
+               sum(hours)::integer AS total_hours
+        FROM walrus_mid_week.shifts
+        GROUP BY 1;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_week.weekly_totals') IS NULL THEN 0
+      WHEN (SELECT week_start FROM walrus_mid_week.weekly_totals) <> DATE '2026-02-01' THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение weekly_totals и проверьте, какую дату возвращает date_trunc('week', DATE '2026-02-01') для воскресенья."
+- "date_trunc('week') в PostgreSQL всегда считает неделю с понедельника, поэтому воскресенье уходит в предыдущую неделю."
+- "Проверочный ремонт: сдвиньте дату на +1 день перед date_trunc и вычтите 1 день обратно, либо реализуйте расчёт начала недели с воскресенья."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_week'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:weekly-report-shows-previous-week') THEN
+        DROP SCHEMA walrus_mid_week CASCADE;
+      END IF;
+    END;
+    $walrus$;

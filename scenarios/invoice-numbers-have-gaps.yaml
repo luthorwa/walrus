@@ -1,0 +1,80 @@
+# Walrus :: junior SQL, разрывы в нумерации из-за sequence
+
+id: 119
+grade: junior
+category: sql-correctness
+title: invoice-numbers-have-gaps
+description: "В таблице walrus_jr_invoice_gaps.invoices номера счетов идут 1, 4, 5: номера 2 и 3 отсутствуют, хотя счетов с ними нет; ожидалась непрерывная нумерация 1, 2, 3."
+solution: |
+  Почему возникает. Номера берутся из последовательности через nextval. nextval не участвует в транзакции: если после получения номера транзакция откатывается из-за ошибки, выданное значение не возвращается, поэтому в invoices остаются дыры 2 и 3.
+
+  Как исправить. Если разрывы допустимы, зафиксируйте это в требованиях и не пытайтесь возвращать значения sequence вручную. Если непрерывность обязательна, храните счётчик в обычной таблице и увеличивайте его в той же транзакции, что и вставку счёта: UPDATE ... SET last_value = last_value + 1 RETURNING last_value; тогда откат вернёт и номер. Для уже существующих строк уберите разрывы только по согласованному правилу и не переиспользуйте старые номера.
+
+  Как не допустить. Выбирайте нумерацию осознанно: sequence даёт уникальность и скорость, но не непрерывность. Для юридически значимых счетов заранее опишите допустимость пропусков и добавьте тест на откат вставки.
+
+  Полезные команды.
+  SELECT id, customer FROM walrus_jr_invoice_gaps.invoices ORDER BY id; — покажет 1, 4, 5 и отсутствие 2 и 3.
+  SELECT last_value, is_called FROM walrus_jr_invoice_gaps.invoice_no_seq; — покажет, что последовательность уже ушла вперёд.
+  SELECT id, lead(id) OVER (ORDER BY id) AS next_id FROM walrus_jr_invoice_gaps.invoices; — покажет разрыв между 1 и 4.
+  CREATE TABLE walrus_jr_invoice_gaps.counter (name text PRIMARY KEY, last_value integer NOT NULL); INSERT INTO walrus_jr_invoice_gaps.counter VALUES ('invoice', 0); — пример таблицы-счётчика для непрерывной нумерации вместо sequence.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      n integer;
+    BEGIN
+      CREATE SCHEMA walrus_jr_invoice_gaps;
+      COMMENT ON SCHEMA walrus_jr_invoice_gaps IS 'walrus:invoice-numbers-have-gaps';
+      CREATE SEQUENCE walrus_jr_invoice_gaps.invoice_no_seq START WITH 1;
+      CREATE TABLE walrus_jr_invoice_gaps.invoices (
+        id integer PRIMARY KEY DEFAULT nextval('walrus_jr_invoice_gaps.invoice_no_seq'),
+        customer text NOT NULL
+      );
+      INSERT INTO walrus_jr_invoice_gaps.invoices(customer) VALUES ('A');
+      PERFORM nextval('walrus_jr_invoice_gaps.invoice_no_seq');
+      BEGIN
+        INSERT INTO walrus_jr_invoice_gaps.invoices(id, customer)
+        VALUES (nextval('walrus_jr_invoice_gaps.invoice_no_seq'), 'failed');
+        RAISE EXCEPTION 'simulated failure';
+      EXCEPTION WHEN OTHERS THEN NULL;
+      END;
+      INSERT INTO walrus_jr_invoice_gaps.invoices(customer) VALUES ('B');
+      INSERT INTO walrus_jr_invoice_gaps.invoices(customer) VALUES ('C');
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM (
+        SELECT id, lead(id) OVER (ORDER BY id) AS next_id
+        FROM walrus_jr_invoice_gaps.invoices
+      ) AS gaps
+      WHERE next_id > id + 1
+    ) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите номера в invoices и значение last_value у последовательности."
+- "nextval не откатывается вместе с транзакцией. Если разрывы недопустимы, нужна таблица-счётчик с обновлением в той же транзакции."
+- "Проверочный ремонт для непрерывности: переведите выдачу номеров на таблицу-счётчик и по согласованному правилу либо примите разрывы как штатное поведение sequence; для проверки себя используйте SELECT с lead(id)."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_invoice_gaps'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:invoice-numbers-have-gaps') THEN
+        DROP TABLE IF EXISTS walrus_jr_invoice_gaps.invoices;
+        DROP TABLE IF EXISTS walrus_jr_invoice_gaps.counter;
+        DROP SEQUENCE IF EXISTS walrus_jr_invoice_gaps.invoice_no_seq;
+        DROP SCHEMA walrus_jr_invoice_gaps;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,77 @@
+# Walrus :: middle SQL, запрос по второму столбцу составного индекса
+
+id: 125
+grade: middle
+category: sql-correctness
+title: report-filters-by-second-index-column
+description: "Отчёт за 1 февраля из представления walrus_jr_second_col.day_orders читает все 20000 строк таблицы orders: EXPLAIN показывает Seq Scan, хотя есть составной индекс orders_tenant_created_idx, а на выбранный день приходится около 20 строк."
+solution: |
+  Почему возникает. Составной btree-индекс (tenant_id, created_at) упорядочен сначала по tenant_id, и только внутри него по created_at. Запрос фильтрует только по created_at без tenant_id, поэтому индекс нельзя просмотреть по ведущему ключу и планировщик выбирает Seq Scan.
+
+  Как исправить. Если отчёт всегда идёт по всем арендаторам за период, создайте отдельный индекс по created_at: CREATE INDEX orders_created_idx ON walrus_jr_second_col.orders (created_at);. Если же отчёт должен фильтровать одного арендатора, добавьте в условие tenant_id = ... и используйте существующий составной индекс. После ANALYZE повторите EXPLAIN и убедитесь, что Seq Scan сменился индексным доступом.
+
+  Как не допустить. Проектируйте индексы под конкретные предикаты: ведущие столбцы должны встречаться в WHERE, а для запросов без tenant_id нужен индекс с другим порядком столбцов или отдельный индекс. Проверяйте планы новых отчётов на репрезентативном объёме и удаляйте дублирующие индексы по pg_stat_user_indexes.
+
+  Полезные команды.
+  SELECT indexrelid::regclass, pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = 'walrus_jr_second_col.orders'::regclass; — покажет составной индекс (tenant_id, created_at).
+  EXPLAIN (COSTS ON) SELECT id, payload FROM walrus_jr_second_col.day_orders; — покажет Seq Scan без использования индекса.
+  SELECT walrus_jr_second_col.plan_node(); — вернёт Seq Scan до исправления и индексный узел после.
+  CREATE INDEX orders_created_idx ON walrus_jr_second_col.orders (created_at); — ускорит фильтр по дате без tenant_id; выполняйте ANALYZE после создания.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_second_col;
+      COMMENT ON SCHEMA walrus_jr_second_col IS 'walrus:report-filters-by-second-index-column';
+      CREATE TABLE walrus_jr_second_col.orders (
+        id integer PRIMARY KEY,
+        tenant_id integer NOT NULL,
+        created_at timestamptz NOT NULL,
+        payload text NOT NULL
+      );
+      INSERT INTO walrus_jr_second_col.orders
+      SELECT g, 1 + (g % 20), TIMESTAMPTZ '2026-01-01 00:00:00+00' + (g * interval '72 minutes'), md5(g::text)
+      FROM generate_series(1, 20000) AS g;
+      CREATE INDEX orders_tenant_created_idx ON walrus_jr_second_col.orders (tenant_id, created_at);
+      ANALYZE walrus_jr_second_col.orders;
+      CREATE VIEW walrus_jr_second_col.day_orders AS
+        SELECT id, payload FROM walrus_jr_second_col.orders
+        WHERE created_at >= TIMESTAMPTZ '2026-02-01 00:00:00+00'
+          AND created_at < TIMESTAMPTZ '2026-02-02 00:00:00+00';
+      CREATE FUNCTION walrus_jr_second_col.plan_node() RETURNS text LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id, payload FROM walrus_jr_second_col.day_orders' INTO p;
+        RETURN p->0->'Plan'->>'Node Type';
+      END; $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: SELECT walrus_jr_second_col.plan_node();
+  expect: "Seq Scan"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение orders_tenant_created_idx и условие day_orders: по какому столбцу идёт фильтр?"
+- "Составной индекс работает по ведущему столбцу. Либо добавьте tenant_id в запрос, либо создайте индекс по created_at."
+- "Проверочный ремонт: CREATE INDEX orders_created_idx ON walrus_jr_second_col.orders (created_at); ANALYZE walrus_jr_second_col.orders;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_second_col'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:report-filters-by-second-index-column') THEN
+        DROP VIEW IF EXISTS walrus_jr_second_col.day_orders;
+        DROP FUNCTION IF EXISTS walrus_jr_second_col.plan_node();
+        DROP TABLE IF EXISTS walrus_jr_second_col.orders;
+        DROP SCHEMA walrus_jr_second_col;
+      END IF;
+    END;
+    $walrus$;

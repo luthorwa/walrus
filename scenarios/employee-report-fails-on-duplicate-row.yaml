@@ -1,0 +1,84 @@
+# Walrus :: middle SQL, скалярный подзапрос возвращает несколько строк
+
+id: 155
+grade: middle
+category: sql-correctness
+title: employee-report-fails-on-duplicate-row
+description: "Запрос к представлению walrus_mid_employee.department_report падает с ошибкой more than one row returned by a subquery used as an expression: в отделе id=1 два сотрудника, и представление не возвращает ни одной строки; ожидалось по одной строке отчёта на отдел."
+solution: |
+  Почему возникает. В определении department_report для столбца lead_name используется скалярный подзапрос (SELECT e.name FROM employees e WHERE e.dept_id = d.id) без ограничения до одной строки. Для отдела id=2, где один сотрудник, запрос работает, но для отдела id=1 подзапрос возвращает двух сотрудников, и PostgreSQL прерывает весь SELECT ошибкой more than one row returned by a subquery used as an expression.
+
+  Как исправить. Посмотрите данные employees по dept_id и определение представления. Выберите явное правило, кто должен попасть в отчёт (например, самый высокооплачиваемый), и ограничьте подзапрос: CREATE OR REPLACE VIEW walrus_mid_employee.department_report AS SELECT d.id, d.name, (SELECT e.name FROM walrus_mid_employee.employees e WHERE e.dept_id = d.id ORDER BY e.salary DESC, e.id LIMIT 1) AS lead_name FROM walrus_mid_employee.departments d;. После этого отчёт должен вернуть две строки — по одной на каждый отдел. Альтернативно можно использовать LEFT JOIN LATERAL с LIMIT 1.
+
+  Как не допустить. В скалярных подзапросах в SELECT всегда ограничивайте выборку одной строкой или используйте агрегат, если строк действительно может быть несколько. Для выбора представителя применяйте ORDER BY с детерминированным tie-breaker и LIMIT 1 либо LATERAL JOIN. Добавляйте тесты на отделы с несколькими сотрудниками и пустыми отделами.
+
+  Полезные команды.
+  SELECT dept_id, count(*), array_agg(name ORDER BY id) FROM walrus_mid_employee.employees GROUP BY dept_id; — покажет отдел с несколькими сотрудниками.
+  SELECT pg_get_viewdef('walrus_mid_employee.department_report'::regclass, true); — покажет скалярный подзапрос без LIMIT.
+  SELECT walrus_mid_employee.report_ok(); — вернёт -1 при ошибке представления и число строк после исправления.
+  CREATE OR REPLACE VIEW walrus_mid_employee.department_report AS SELECT d.id, d.name, (SELECT e.name FROM walrus_mid_employee.employees e WHERE e.dept_id = d.id ORDER BY e.salary DESC, e.id LIMIT 1) AS lead_name FROM walrus_mid_employee.departments d; — ограничит подзапрос одной строкой.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_employee CASCADE;
+      CREATE SCHEMA walrus_mid_employee;
+      COMMENT ON SCHEMA walrus_mid_employee IS 'walrus:employee-report-fails-on-duplicate-row';
+      CREATE TABLE walrus_mid_employee.departments (
+        id integer PRIMARY KEY,
+        name text NOT NULL
+      );
+      CREATE TABLE walrus_mid_employee.employees (
+        id integer PRIMARY KEY,
+        dept_id integer NOT NULL REFERENCES walrus_mid_employee.departments(id),
+        name text NOT NULL,
+        salary integer NOT NULL
+      );
+      INSERT INTO walrus_mid_employee.departments VALUES (1, 'Продажи'), (2, 'Бухгалтерия');
+      INSERT INTO walrus_mid_employee.employees VALUES
+        (1, 1, 'Анна', 200),
+        (2, 1, 'Борис', 150),
+        (3, 2, 'Вера', 180);
+      CREATE VIEW walrus_mid_employee.department_report AS
+        SELECT d.id, d.name,
+               (SELECT e.name FROM walrus_mid_employee.employees e WHERE e.dept_id = d.id) AS lead_name
+        FROM walrus_mid_employee.departments d;
+      CREATE FUNCTION walrus_mid_employee.report_ok() RETURNS integer LANGUAGE plpgsql AS $f$
+      DECLARE n integer;
+      BEGIN
+        SELECT count(lead_name) INTO n FROM walrus_mid_employee.department_report;
+        RETURN n;
+      EXCEPTION WHEN OTHERS THEN
+        RETURN -1;
+      END;
+      $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN to_regclass('walrus_mid_employee.department_report') IS NOT NULL
+      AND walrus_mid_employee.report_ok() = -1 THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите число сотрудников в каждом отделе и определение представления department_report."
+- "Скалярный подзапрос в списке SELECT должен возвращать не больше одной строки, а для отдела id=1 сотрудников двое."
+- "Проверочный ремонт: пересоздайте представление с ORDER BY и LIMIT 1 внутри подзапроса (или LEFT JOIN LATERAL ... LIMIT 1)."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_employee'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:employee-report-fails-on-duplicate-row') THEN
+        DROP SCHEMA walrus_mid_employee CASCADE;
+      END IF;
+    END;
+    $walrus$;

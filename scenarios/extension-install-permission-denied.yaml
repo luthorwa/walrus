@@ -1,0 +1,91 @@
+# Walrus :: middle SQL, недоверенное расширение не ставится обычной ролью
+
+id: 134
+grade: middle
+category: sql-correctness
+title: extension-install-permission-denied
+description: "Установка расширения postgres_fdw в схему walrus_jr_ext под ролью walrus_jr_ext_installer завершилась ошибкой permission denied to create extension \"postgres_fdw\", хотя у роли есть права на создание в схеме и базе; расширение отсутствует, ошибка записана в walrus_jr_ext.migration_log."
+solution: |
+  Почему возникает. PostgreSQL разрешает CREATE EXTENSION без суперпользователя только для доверенных расширений, у которых в файле .control указано trusted = true, и только при наличии CREATE на текущую базу. У postgres_fdw в pg_available_extension_versions стоит trusted = false, поэтому роль walrus_jr_ext_installer получает permission denied to create extension с подсказкой, что нужен суперпользователь. Права CREATE на схему и базу не заменяют это требование.
+
+  Как исправить. Проверьте значение trusted для postgres_fdw в pg_available_extension_versions и ошибку в migration_log. Попросите суперпользователя установить расширение: CREATE EXTENSION postgres_fdw WITH SCHEMA walrus_jr_ext;. После установки проверьте pg_extension и выполните пробный запрос к объектам postgres_fdw. Если расширение нужно только для доверенной задачи, рассмотрите доверенную альтернативу (например, pg_trgm, pgcrypto или hstore): её роль с CREATE на базу может установить самостоятельно, но не выдавайте роли суперпользователя ради одной миграции.
+
+  Как не допустить. Проверяйте trusted у выбранных расширений до написания миграции и разделяйте роли: миграции прикладного уровня выполняет ограниченная роль, а установку системных расширений — DBA или отдельный шаг провижининга. Фиксируйте список расширений и их владельцев в репозитории, а в тестах запускайте миграции под реальной ролью, чтобы неожиданные требования суперпользователя ловились заранее.
+
+  Полезные команды.
+  SELECT sqlstate, error FROM walrus_jr_ext.migration_log ORDER BY id DESC; — покажет ошибку permission denied to create extension "postgres_fdw".
+  SELECT name, version, trusted FROM pg_available_extension_versions WHERE name = 'postgres_fdw'; — покажет trusted = false для всех версий.
+  CREATE EXTENSION postgres_fdw WITH SCHEMA walrus_jr_ext; — установит расширение от имени суперпользователя.
+  SELECT extname, extnamespace::regnamespace FROM pg_extension WHERE extname = 'postgres_fdw'; — проверит, что расширение установлено в walrus_jr_ext.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_ext;
+      COMMENT ON SCHEMA walrus_jr_ext IS 'walrus:extension-install-permission-denied';
+      CREATE ROLE walrus_jr_ext_installer NOLOGIN;
+      GRANT USAGE, CREATE ON SCHEMA walrus_jr_ext TO walrus_jr_ext_installer;
+      GRANT CREATE ON DATABASE postgres TO walrus_jr_ext_installer;
+      CREATE TABLE walrus_jr_ext.migration_log (id serial PRIMARY KEY, sqlstate text NOT NULL, error text NOT NULL);
+    END;
+    $walrus$;
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      msg text;
+      code text;
+    BEGIN
+      SET LOCAL ROLE walrus_jr_ext_installer;
+      BEGIN
+        EXECUTE 'CREATE EXTENSION postgres_fdw WITH SCHEMA walrus_jr_ext';
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, code = RETURNED_SQLSTATE;
+      END;
+      RESET ROLE;
+      IF msg IS NOT NULL THEN
+        INSERT INTO walrus_jr_ext.migration_log(sqlstate, error) VALUES (code, msg);
+      END IF;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN NOT EXISTS (
+        SELECT 1 FROM pg_extension
+        WHERE extname = 'postgres_fdw'
+          AND extnamespace = 'walrus_jr_ext'::regnamespace
+      ) AND EXISTS (
+        SELECT 1 FROM walrus_jr_ext.migration_log WHERE sqlstate = '42501'
+      )
+      THEN 1 ELSE 0
+    END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите migration_log и доступные версии расширения: SELECT name, version, trusted FROM pg_available_extension_versions WHERE name = 'postgres_fdw';"
+- "Недоверенные расширения (trusted = false) устанавливает только суперпользователь; CREATE на схему и базу этого не даёт. Доверенные расширения роль с CREATE на базу установить может."
+- "Проверочный ремонт: CREATE EXTENSION postgres_fdw WITH SCHEMA walrus_jr_ext;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_ext'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:extension-install-permission-denied') THEN
+        DROP EXTENSION IF EXISTS postgres_fdw;
+        DROP TABLE IF EXISTS walrus_jr_ext.migration_log;
+        DROP SCHEMA walrus_jr_ext CASCADE;
+        REVOKE ALL ON DATABASE postgres FROM walrus_jr_ext_installer;
+        DROP ROLE IF EXISTS walrus_jr_ext_installer;
+      END IF;
+    END;
+    $walrus$;

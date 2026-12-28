@@ -1,0 +1,71 @@
+# Walrus :: middle SQL, возраст через разницу годов
+
+id: 159
+grade: middle
+category: sql-correctness
+title: age-check-shows-wrong-years
+description: "В представлении walrus_mid_age.member_ages на дату 15.06.2026 у участника id=1 с датой рождения 20.06.2000 указан возраст 26 лет, хотя день рождения ещё не наступил и ожидалось 25."
+solution: |
+  Почему возникает. Представление вычисляет возраст как разницу годов: EXTRACT(YEAR FROM DATE '2026-06-15') - EXTRACT(YEAR FROM birth_date). Такая формула учитывает только год рождения и игнорирует месяц и день, поэтому для человека с днём рождения 20 июня она завышает возраст до наступления дня рождения.
+
+  Как исправить. Посмотрите определение представления и проверьте результат функции AGE. Замените формулу на подсчёт полных лет через интервал: DATE_PART('year', AGE(DATE '2026-06-15', birth_date))::integer. Пересоздайте представление member_ages с этой формулой и проверьте, что для id=1 возраст стал 25, а для даты после дня рождения он увеличивается на 1. Если отчёт должен считать возраст на текущую дату, используйте current_date вместо фиксированной даты.
+
+  Как не допустить. Не считайте возраст простой разницей календарных годов: используйте AGE или явное сравнение месяца и дня рождения. Для повторяемых отчётов передавайте дату расчёта параметром, а не полагайтесь на неявное current_date. Покрывайте тестами даты до дня рождения, в день рождения и после него, включая 29 февраля.
+
+  Полезные команды.
+  SELECT birth_date, AGE(DATE '2026-06-15', birth_date) AS exact_age FROM walrus_mid_age.members WHERE id = 1; — покажет точный интервал возраста.
+  SELECT pg_get_viewdef('walrus_mid_age.member_ages'::regclass, true); — покажет формулу с разницей EXTRACT(YEAR ...).
+  CREATE OR REPLACE VIEW walrus_mid_age.member_ages AS SELECT id, full_name, birth_date, DATE_PART('year', AGE(DATE '2026-06-15', birth_date))::integer AS age_years FROM walrus_mid_age.members; — исправит расчёт полных лет.
+  SELECT id, age_years FROM walrus_mid_age.member_ages; — проверит, что для id=1 выводится 25.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_age CASCADE;
+      CREATE SCHEMA walrus_mid_age;
+      COMMENT ON SCHEMA walrus_mid_age IS 'walrus:age-check-shows-wrong-years';
+      CREATE TABLE walrus_mid_age.members (
+        id integer PRIMARY KEY,
+        full_name text NOT NULL,
+        birth_date date NOT NULL
+      );
+      INSERT INTO walrus_mid_age.members VALUES
+        (1, 'Иван Петров', DATE '2000-06-20');
+      CREATE VIEW walrus_mid_age.member_ages AS
+        SELECT id,
+               full_name,
+               birth_date,
+               (EXTRACT(YEAR FROM DATE '2026-06-15') - EXTRACT(YEAR FROM birth_date))::integer AS age_years
+        FROM walrus_mid_age.members;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_age.member_ages') IS NULL THEN 0
+      WHEN (SELECT age_years FROM walrus_mid_age.member_ages WHERE id = 1) <> 25 THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните birth_date участника с датой отчёта и посмотрите определение member_ages."
+- "Разница EXTRACT(YEAR ...) не учитывает месяц и день рождения и даёт завышенный возраст; AGE вычисляет полный интервал."
+- "Проверочный ремонт: пересоздайте представление с DATE_PART('year', AGE(DATE '2026-06-15', birth_date))::integer."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_age'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:age-check-shows-wrong-years') THEN
+        DROP SCHEMA walrus_mid_age CASCADE;
+      END IF;
+    END;
+    $walrus$;

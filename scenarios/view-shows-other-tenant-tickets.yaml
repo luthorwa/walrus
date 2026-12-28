@@ -1,0 +1,96 @@
+# Walrus :: middle OPS, представление обходит RLS
+
+id: 174
+grade: middle
+category: ops-incident
+title: view-shows-other-tenant-tickets
+description: "Под ролью walrus_mid_support_agent прямой SELECT из walrus_mid_support.tickets возвращает 2 строки арендатора A, а SELECT из представления walrus_mid_support.ticket_cards — все 3 строки, включая тикет 3 арендатора B; ожидалось, что представление вернёт те же 2 строки."
+solution: |
+  Почему возникает. На таблице tickets включён row-level security с политикой, разрешающей роли walrus_mid_support_agent читать только строки tenant = 'A'. Представление ticket_cards создано без параметра security_invoker, поэтому по умолчанию выполняется с правами своего владельца postgres. Владелец таблицы обходит RLS, и представление возвращает все строки, включая данные другого арендатора, хотя прямой запрос к таблице фильтруется политикой.
+
+  Как исправить. Сравните результаты прямого запроса и запроса через представление под ролью приложения и проверьте параметры представления: SELECT reloptions FROM pg_class WHERE oid = 'walrus_mid_support.ticket_cards'::regclass;. Включите режим invoker для представления: ALTER VIEW walrus_mid_support.ticket_cards SET (security_invoker = true);. Убедитесь, что роль имеет необходимые права на базовую таблицу (SELECT на tickets), затем повторите SELECT через ticket_cards — теперь должно вернуться 2 строки арендатора A. Если представление создаётся заново, указывайте WITH (security_invoker = true) в CREATE VIEW.
+
+  Как не допустить. Для представлений над таблицами с RLS всегда проверяйте, от чьего имени выполняется запрос, и явно задавайте security_invoker = true, если фильтрация должна применяться к вызывающей роли. Покрывайте тестами запросы через представления под ограниченной ролью, а не только под суперпользователем. При миграциях представлений сохраняйте нужные reloptions и проверяйте их в pg_class.
+
+  Полезные команды.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_support_agent -d postgres -c 'SELECT count(*) FROM walrus_mid_support.tickets;' — покажет 2 строки, разрешённые RLS.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_support_agent -d postgres -c 'SELECT count(*) FROM walrus_mid_support.ticket_cards;' — покажет 3 строки до исправления.
+  SELECT reloptions FROM pg_class WHERE oid = 'walrus_mid_support.ticket_cards'::regclass; — покажет NULL, пока у представления нет security_invoker.
+  ALTER VIEW walrus_mid_support.ticket_cards SET (security_invoker = true); — заставит представление проверять права и RLS от имени вызывающей роли.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_support_agent';
+    DROP SCHEMA IF EXISTS walrus_mid_support CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_support_agent') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_support_agent';
+        EXECUTE 'DROP ROLE walrus_mid_support_agent';
+      END IF;
+    END
+    $do$;
+    CREATE ROLE walrus_mid_support_agent LOGIN PASSWORD 'walrus';
+    CREATE SCHEMA walrus_mid_support;
+    COMMENT ON SCHEMA walrus_mid_support IS 'walrus:view-shows-other-tenant-tickets';
+    CREATE TABLE walrus_mid_support.tickets (
+      id integer PRIMARY KEY,
+      tenant text NOT NULL,
+      subject text NOT NULL
+    );
+    INSERT INTO walrus_mid_support.tickets VALUES
+      (1, 'A', 'Нет доступа к отчёту'),
+      (2, 'A', 'Не приходит письмо'),
+      (3, 'B', 'Ошибка оплаты');
+    ALTER TABLE walrus_mid_support.tickets ENABLE ROW LEVEL SECURITY;
+    CREATE POLICY ticket_tenant_read ON walrus_mid_support.tickets
+      FOR SELECT TO walrus_mid_support_agent
+      USING (tenant = 'A');
+    CREATE VIEW walrus_mid_support.ticket_cards AS
+      SELECT id, tenant, subject FROM walrus_mid_support.tickets;
+    GRANT USAGE ON SCHEMA walrus_mid_support TO walrus_mid_support_agent;
+    GRANT SELECT ON walrus_mid_support.tickets TO walrus_mid_support_agent;
+    GRANT SELECT ON walrus_mid_support.ticket_cards TO walrus_mid_support_agent;
+    SQL
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    direct=$(PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 -U walrus_mid_support_agent -d postgres \
+      -c 'SELECT count(*) FROM walrus_mid_support.tickets' 2>/dev/null || true)
+    view=$(PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 -U walrus_mid_support_agent -d postgres \
+      -c 'SELECT count(*) FROM walrus_mid_support.ticket_cards' 2>/dev/null || true)
+    if [ "$direct" = "2" ] && [ "$view" = "3" ]; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните SELECT из таблицы tickets и из представления ticket_cards под ролью walrus_mid_support_agent; проверьте RLS-политику и параметры представления в pg_class.reloptions."
+- "Представление без security_invoker выполняется с правами владельца postgres, который обходит RLS таблицы, поэтому фильтр арендатора не применяется."
+- "Проверочный ремонт: ALTER VIEW walrus_mid_support.ticket_cards SET (security_invoker = true); затем повторите SELECT под ролью — должно остаться 2 строки."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_support_agent';
+    DROP SCHEMA IF EXISTS walrus_mid_support CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_support_agent') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_support_agent';
+        EXECUTE 'DROP ROLE walrus_mid_support_agent';
+      END IF;
+    END
+    $do$;
+    SQL

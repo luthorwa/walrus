@@ -1,0 +1,67 @@
+# Walrus :: middle OPS, порог логирования медленных запросов отключён
+
+id: 135
+grade: middle
+category: ops-incident
+title: slow-queries-missing-from-logs
+description: "Медленный запрос SELECT pg_sleep(1) выполняется около секунды и фиксируется в pg_stat_statements, но в журнале сервера PostgreSQL за это время не появляется записи о нём; ожидалось, что запрос дольше секунды будет залогирован."
+solution: |
+  Почему возникает. Параметр log_min_duration_statement управляет тем, какие долгие операторы PostgreSQL пишет в журнал: значение -1 полностью отключает такое логирование. В сценарии для него сделано переопределение ALTER SYSTEM в postgresql.auto.conf со значением -1; оно имеет приоритет над базовым значением 500 мс из postgresql.conf и применяется по pg_reload_conf() без рестарта. Поэтому pg_stat_statements продолжает измерять длительность, а журнал сервера молчит.
+
+  Как исправить. Проверьте действующее значение и его источник: SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'log_min_duration_statement';. Верните порог 500 мс командой ALTER SYSTEM SET log_min_duration_statement = '500ms'; и SELECT pg_reload_conf(); либо снимите переопределение через ALTER SYSTEM RESET log_min_duration_statement;. Затем выполните медленный запрос SELECT pg_sleep(1); и убедитесь, что в журнале (stderr контейнера или log-файл в зависимости от log_destination) появилась запись с длительностью и текстом запроса.
+
+  Как не допустить. Меняйте параметры логирования через управляемую конфигурацию, а не разовыми ALTER SYSTEM, и проверяйте pg_settings.source после инцидентов. Ограничивайте порог разумным временем (например, 500ms–1s), чтобы не переполнить журнал, но не оставляйте -1 в продакшене. Добавьте тест, который выполняет заведомо медленный запрос и проверяет наличие записи в логе, а также мониторьте расхождения между pg_stat_statements и журналом.
+
+  Полезные команды.
+  SHOW log_min_duration_statement; — покажет действующий порог логирования медленных запросов или -1.
+  SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'log_min_duration_statement'; — покажет источник переопределения и необходимость рестарта.
+  ALTER SYSTEM SET log_min_duration_statement = '500ms'; SELECT pg_reload_conf(); — включит логирование запросов дольше 500 мс без рестарта.
+  SELECT pg_sleep(1); — создаст медленный запрос для проверки появления записи в журнале сервера.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM SET log_min_duration_statement = '-1';
+    SELECT pg_reload_conf();
+    SQL
+    sleep 1
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN current_setting('log_min_duration_statement')::int < 0
+        OR current_setting('log_min_duration_statement')::int > 1000
+      THEN 1 ELSE 0
+    END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Проверьте параметры логирования: SELECT name, setting, source, pending_restart FROM pg_settings WHERE name IN ('log_min_duration_statement', 'log_statement', 'logging_collector');"
+- "Порог логирования медленных запросов переопределён в -1, то есть отключён. Верните значение 500ms или сбросьте переопределение через ALTER SYSTEM RESET."
+- "Проверочный ремонт: ALTER SYSTEM SET log_min_duration_statement = '500ms'; SELECT pg_reload_conf();"
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    ALTER SYSTEM RESET log_min_duration_statement;
+    SELECT pg_reload_conf();
+    SQL
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    ALTER SYSTEM RESET log_min_duration_statement;
+    SELECT pg_reload_conf();
+    SQL
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    ALTER SYSTEM RESET log_min_duration_statement;
+    SELECT pg_reload_conf();
+    SQL

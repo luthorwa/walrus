@@ -1,0 +1,59 @@
+# Walrus :: junior SQL, UPDATE без WHERE меняет все строки
+
+id: 123
+grade: junior
+category: sql-correctness
+title: archive-update-touches-all-rows
+description: "После попытки архивировать заказ id=2 все три строки walrus_jr_mass_update.orders получили archived = true, включая заказы 1 и 3; ожидалось, что изменится только заказ id=2."
+solution: |
+  Почему возникает. Команда UPDATE была выполнена без условия WHERE по первичному ключу, поэтому PostgreSQL обновил все строки таблицы. Признак archived = true получили заказы 1, 2 и 3 вместо одного id=2.
+
+  Как исправить. Сначала восстановите данные по согласованному эталону: для демо-таблицы UPDATE walrus_jr_mass_update.orders SET archived = (id = 2); вернёт признак только заказу id=2. В рабочей базе перед исправлением проверьте, есть ли бэкап или журнал изменений, и выполняйте массовое обновление в транзакции с предварительным SELECT того же условия. В дальнейшем всегда добавляйте WHERE id = 2 и проверяйте число затронутых строк.
+
+  Как не допустить. Не запускайте ручные UPDATE без WHERE в autocommit: используйте BEGIN, предварительный SELECT с тем же условием и проверку rowcount перед COMMIT. Для опасных операций включайте транзакционный режим консоли, ограничивайте права на массовые обновления и держите свежие резервные копии.
+
+  Полезные команды.
+  SELECT id, archived FROM walrus_jr_mass_update.orders ORDER BY id; — покажет, что archived = true у всех трёх строк.
+  UPDATE walrus_jr_mass_update.orders SET archived = (id = 2); — восстановит ожидаемое состояние демо-таблицы: архивирован только id=2.
+  BEGIN; UPDATE walrus_jr_mass_update.orders SET archived = true WHERE id = 2; COMMIT; — безопасный вариант одиночного обновления с условием.
+  SELECT id, archived FROM walrus_jr_mass_update.orders ORDER BY id; — проверьте результат перед завершением работы.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_mass_update;
+      COMMENT ON SCHEMA walrus_jr_mass_update IS 'walrus:archive-update-touches-all-rows';
+      CREATE TABLE walrus_jr_mass_update.orders (id integer PRIMARY KEY, customer text NOT NULL, archived boolean NOT NULL DEFAULT false);
+      INSERT INTO walrus_jr_mass_update.orders VALUES (1, 'Ann', false), (2, 'Bob', false), (3, 'Cid', false);
+      UPDATE walrus_jr_mass_update.orders SET archived = true;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT array_agg(id ORDER BY id) FROM walrus_jr_mass_update.orders WHERE archived)
+      IS DISTINCT FROM ARRAY[2]::integer[] THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите все строки orders с archived = true и сравните с ожидаемым единственным id=2."
+- "Обновление затронуло все строки. Восстановите эталон и впредь указывайте WHERE по первичному ключу."
+- "Проверочный ремонт: UPDATE walrus_jr_mass_update.orders SET archived = (id = 2);"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_mass_update'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:archive-update-touches-all-rows') THEN
+        DROP TABLE IF EXISTS walrus_jr_mass_update.orders;
+        DROP SCHEMA walrus_jr_mass_update;
+      END IF;
+    END;
+    $walrus$;

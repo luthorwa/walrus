@@ -1,0 +1,92 @@
+# Walrus :: junior SQL, COPY с HEADER true пропускает первую строку данных
+
+id: 140
+grade: junior
+category: sql-correctness
+title: csv-import-header-or-delimiter-wrong
+description: "После запуска /var/lib/postgresql/walrus_jr_csv/import.sh в таблице walrus_jr_csv.orders оказались только заказы order_id=2 и order_id=3, хотя в файле orders.csv три строки данных (заказы 1, 2, 3), а import.log пуст; ожидалось три строки."
+solution: |
+  Почему возникает. В команде COPY для файла orders.csv указаны FORMAT csv, HEADER true и DELIMITER ';'. PostgreSQL с HEADER true считает первую строку файла заголовком и отбрасывает её до разбора данных. В самом файле строки заголовка нет: разделитель ; выбран верно, поэтому первая строка данных с заказом order_id=1 молча принята за заголовок, а строки 2 и 3 импортированы без ошибок. Поэтому import.log пуст, а в таблице не хватает первой записи.
+
+  Как исправить. Сравните файл, скрипт импорта и таблицу: head -5 /var/lib/postgresql/walrus_jr_csv/orders.csv; sed -n '1,20p' /var/lib/postgresql/walrus_jr_csv/import.sh; SELECT order_id, customer, total FROM walrus_jr_csv.orders ORDER BY order_id;. Приведите контракт файла и COPY к одному виду: либо уберите HEADER true (или укажите HEADER false), если заголовка в файле нет, либо добавьте в файл корректную строку заголовка order_id;customer;total. Затем очистите таблицу командой TRUNCATE walrus_jr_csv.orders; и повторите запуск import.sh. После импорта должно быть три строки с order_id 1, 2 и 3 и корректными суммами.
+
+  Как не допустить. Не копируйте параметры COPY между разными фидами: проверяйте фактический формат файла — наличие заголовка, разделитель, кавычки, кодировку и число колонок. Делайте импорт в staging-таблицу и сверяйте количество и контрольную сумму строк до загрузки в рабочую таблицу. Сохраняйте команду COPY в версионируемом скрипте, проверяйте её код возврата и содержимое лога, а для регулярных выгрузок фиксируйте формат в контракте с поставщиком данных.
+
+  Полезные команды.
+  head -5 /var/lib/postgresql/walrus_jr_csv/orders.csv; — покажет, что файл разделён точкой с запятой и не содержит строки заголовка.
+  SELECT order_id, customer, total FROM walrus_jr_csv.orders ORDER BY order_id; — покажет только заказы 2 и 3, без order_id=1.
+  TRUNCATE walrus_jr_csv.orders; — очистит таблицу перед повторным импортом.
+  COPY walrus_jr_csv.orders (order_id, customer, total) FROM '/var/lib/postgresql/walrus_jr_csv/orders.csv' WITH (FORMAT csv, HEADER false, DELIMITER ';'); — загрузит все три строки данных.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'rm -rf /var/lib/postgresql/walrus_jr_csv && mkdir -p /var/lib/postgresql/walrus_jr_csv'
+    su postgres -c 'cat > /var/lib/postgresql/walrus_jr_csv/orders.csv' <<'CSV'
+    1;Ann;100.50
+    2;Bob;250.00
+    3;Carol;75.25
+    CSV
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP SCHEMA IF EXISTS walrus_jr_csv CASCADE;
+    CREATE SCHEMA walrus_jr_csv;
+    COMMENT ON SCHEMA walrus_jr_csv IS 'walrus:csv-import-header-or-delimiter-wrong';
+    CREATE TABLE walrus_jr_csv.orders (
+      order_id integer PRIMARY KEY,
+      customer text NOT NULL,
+      total numeric(10, 2) NOT NULL
+    );
+    SQL
+    su postgres -c 'cat > /var/lib/postgresql/walrus_jr_csv/import.sh' <<'SH'
+    #!/bin/sh
+    set -e
+    psql -X -q -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+    COPY walrus_jr_csv.orders (order_id, customer, total)
+    FROM '/var/lib/postgresql/walrus_jr_csv/orders.csv'
+    WITH (FORMAT csv, HEADER true, DELIMITER ';');
+    SQL
+    SH
+    su postgres -c 'chmod 755 /var/lib/postgresql/walrus_jr_csv/import.sh; sh /var/lib/postgresql/walrus_jr_csv/import.sh > /var/lib/postgresql/walrus_jr_csv/import.log 2>&1'
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN (SELECT count(*) FROM walrus_jr_csv.orders) = 3
+       AND (SELECT array_agg(order_id ORDER BY order_id) FROM walrus_jr_csv.orders) = ARRAY[1, 2, 3]
+      THEN 0 ELSE 1
+    END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните файл, скрипт импорта и таблицу: head -5 /var/lib/postgresql/walrus_jr_csv/orders.csv; откройте /var/lib/postgresql/walrus_jr_csv/import.sh и SELECT * FROM walrus_jr_csv.orders ORDER BY order_id;."
+- "В файле три строки данных без заголовка, а COPY запущен с HEADER true: первая строка данных с order_id=1 принята за заголовок и отброшена. Разделитель ';' при этом совпадает с файлом."
+- "Проверочный ремонт: TRUNCATE walrus_jr_csv.orders; затем выполните COPY walrus_jr_csv.orders (order_id, customer, total) FROM '/var/lib/postgresql/walrus_jr_csv/orders.csv' WITH (FORMAT csv, HEADER false, DELIMITER ';');"
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_csv
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_csv
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_csv
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_csv'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:csv-import-header-or-delimiter-wrong') THEN
+        DROP TABLE IF EXISTS walrus_jr_csv.orders;
+        DROP SCHEMA walrus_jr_csv;
+      END IF;
+    END;
+    $walrus$;

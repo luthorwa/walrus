@@ -1,0 +1,83 @@
+# Walrus :: middle SQL, CONCURRENTLY refresh без уникального индекса
+
+id: 147
+grade: middle
+category: sql-correctness
+title: sales-matview-refresh-fails
+description: "Обновление материализованного представления walrus_mid_matview.daily_sales командой REFRESH MATERIALIZED VIEW CONCURRENTLY завершается ошибкой cannot refresh materialized view concurrently, а в представлении остаётся сумма 100 вместо 250 из таблицы sales; ожидалось обновление без блокировки чтения."
+solution: |
+  Почему возникает. REFRESH MATERIALIZED VIEW CONCURRENTLY требует уникального индекса без выражений и условия WHERE, по которому PostgreSQL может построить временную копию и сравнить строки. У daily_sales есть только обычное содержимое без уникального индекса, поэтому команда с CONCURRENTLY отклоняется, и представление продолжает показывать старую сумму 100, хотя в sales уже 250.
+
+  Как исправить. Посмотрите ошибку обновления и индексы представления. Создайте уникальный индекс по ключу группировки: CREATE UNIQUE INDEX daily_sales_day_uidx ON walrus_mid_matview.daily_sales (day);. Затем снова выполните REFRESH MATERIALIZED VIEW CONCURRENTLY walrus_mid_matview.daily_sales; — теперь обновление пройдёт без блокировки читателей, а сумма за 1 февраля станет 250. Если представление должно периодически обновляться по расписанию, добавьте этот индекс в миграцию создания matview.
+
+  Как не допустить. При проектировании материализованных представлений сразу определяйте уникальный ключ и создавайте уникальный индекс, если планируется CONCURRENTLY. Проверяйте миграции на наличие такого индекса и тестируйте refresh под нагрузкой на чтение. Помните, что уникальный индекс не может быть выражением или частичным; для представлений с агрегатами ключ группировки должен однозначно определять строку.
+
+  Полезные команды.
+  REFRESH MATERIALIZED VIEW CONCURRENTLY walrus_mid_matview.daily_sales; — воспроизведёт ошибку отсутствия подходящего уникального индекса.
+  SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'walrus_mid_matview' AND tablename = 'daily_sales'; — покажет, какие индексы уже есть у представления.
+  CREATE UNIQUE INDEX daily_sales_day_uidx ON walrus_mid_matview.daily_sales (day); — создаст уникальный индекс по ключу представления.
+  SELECT day, total FROM walrus_mid_matview.daily_sales; — после refresh покажет актуальную сумму 250.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_matview CASCADE;
+      CREATE SCHEMA walrus_mid_matview;
+      COMMENT ON SCHEMA walrus_mid_matview IS 'walrus:sales-matview-refresh-fails';
+      CREATE TABLE walrus_mid_matview.sales (
+        id integer PRIMARY KEY,
+        day date NOT NULL,
+        amount integer NOT NULL
+      );
+      INSERT INTO walrus_mid_matview.sales VALUES (1, DATE '2026-02-01', 100);
+      CREATE MATERIALIZED VIEW walrus_mid_matview.daily_sales AS
+        SELECT day, sum(amount)::integer AS total
+        FROM walrus_mid_matview.sales
+        GROUP BY day;
+      UPDATE walrus_mid_matview.sales SET amount = 250 WHERE id = 1;
+    END;
+    $walrus$;
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -c 'REFRESH MATERIALIZED VIEW CONCURRENTLY walrus_mid_matview.daily_sales'" || true
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_matview.daily_sales') IS NULL THEN 0
+      WHEN (SELECT total FROM walrus_mid_matview.daily_sales WHERE day = DATE '2026-02-01')
+           <> (SELECT sum(amount)::integer FROM walrus_mid_matview.sales WHERE day = DATE '2026-02-01')
+        OR NOT EXISTS (
+          SELECT 1 FROM pg_index i
+          JOIN pg_class c ON c.oid = i.indrelid
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'walrus_mid_matview'
+            AND c.relname = 'daily_sales'
+            AND i.indisunique
+            AND i.indisvalid
+        )
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите текст ошибки REFRESH MATERIALIZED VIEW CONCURRENTLY и существующие индексы daily_sales в pg_indexes."
+- "Для CONCURRENTLY нужен уникальный индекс без выражений и WHERE по ключу представления; без него обновление отклоняется, а данные остаются старыми."
+- "Проверочный ремонт: CREATE UNIQUE INDEX daily_sales_day_uidx ON walrus_mid_matview.daily_sales (day); затем снова выполните REFRESH MATERIALIZED VIEW CONCURRENTLY."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_matview'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:sales-matview-refresh-fails') THEN
+        DROP SCHEMA walrus_mid_matview CASCADE;
+      END IF;
+    END;
+    $walrus$;

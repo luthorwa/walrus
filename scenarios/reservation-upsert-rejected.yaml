@@ -1,0 +1,81 @@
+# Walrus :: middle SQL, ON CONFLICT и DEFERRABLE уникальное ограничение
+
+id: 163
+grade: middle
+category: sql-correctness
+title: reservation-upsert-rejected
+description: "Вызов функции walrus_mid_booking.reserve_room('A', DATE '2026-02-01', 'new-ref') завершается ошибкой ON CONFLICT does not support deferrable unique constraints/exclusion constraints as arbiters, и запись остаётся со старым booking_ref = old-ref; ожидалось обновление на new-ref."
+solution: |
+  Почему возникает. Уникальное ограничение slots_room_day_uniq на таблице slots объявлено как DEFERRABLE INITIALLY DEFERRED. Механизм ON CONFLICT ищет уникальный индекс и требует, чтобы он не был отложенным (deferrable), потому что арбитр конфликта проверяется немедленно в рамках оператора. PostgreSQL не может использовать такое ограничение как арбитр и завершает INSERT ... ON CONFLICT ошибкой.
+
+  Как исправить. Посмотрите ограничение в pg_constraint: condeferrable = true и condeferred = true. Если отложенная проверка уникальности не требуется, пересоздайте ограничение без DEFERRABLE: ALTER TABLE walrus_mid_booking.slots DROP CONSTRAINT slots_room_day_uniq; ALTER TABLE walrus_mid_booking.slots ADD CONSTRAINT slots_room_day_uniq UNIQUE (room, day);. После этого снова вызовите SELECT walrus_mid_booking.reserve_room('A', DATE '2026-02-01', 'new-ref'); и убедитесь, что booking_ref обновился до new-ref. Если отложенность нужна для других операций, вынесите upsert в отдельный путь без ON CONFLICT (например, UPDATE + INSERT с обработкой unique_violation).
+
+  Как не допустить. Не делайте уникальные ограничения DEFERRABLE без явной необходимости: это усложняет планировщик, триггеры и исключает использование ON CONFLICT. Если отложенная проверка нужна для обмена местами или пакетных операций, документируйте это и не используйте такие индексы как арбитры upsert. Проверяйте миграции с ON CONFLICT на тестовой базе.
+
+  Полезные команды.
+  SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE conname = 'slots_room_day_uniq'; — покажет, что ограничение отложенное.
+  SELECT room, day, booking_ref FROM walrus_mid_booking.slots; — покажет текущую запись old-ref.
+  ALTER TABLE walrus_mid_booking.slots DROP CONSTRAINT slots_room_day_uniq; ALTER TABLE walrus_mid_booking.slots ADD CONSTRAINT slots_room_day_uniq UNIQUE (room, day); — пересоздаст ограничение как немедленное.
+  SELECT walrus_mid_booking.reserve_room('A', DATE '2026-02-01', 'new-ref'); SELECT room, day, booking_ref FROM walrus_mid_booking.slots; — проверит успешный upsert и новую ссылку.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_booking CASCADE;
+      CREATE SCHEMA walrus_mid_booking;
+      COMMENT ON SCHEMA walrus_mid_booking IS 'walrus:reservation-upsert-rejected';
+      CREATE TABLE walrus_mid_booking.slots (
+        room text NOT NULL,
+        day date NOT NULL,
+        booking_ref text NOT NULL,
+        CONSTRAINT slots_room_day_uniq UNIQUE (room, day) DEFERRABLE INITIALLY DEFERRED
+      );
+      INSERT INTO walrus_mid_booking.slots VALUES ('A', DATE '2026-02-01', 'old-ref');
+      CREATE FUNCTION walrus_mid_booking.reserve_room(p_room text, p_day date, p_ref text)
+      RETURNS void
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        INSERT INTO walrus_mid_booking.slots (room, day, booking_ref)
+        VALUES (p_room, p_day, p_ref)
+        ON CONFLICT (room, day) DO UPDATE
+          SET booking_ref = EXCLUDED.booking_ref;
+      END;
+      $fn$;
+      BEGIN
+        PERFORM walrus_mid_booking.reserve_room('A', DATE '2026-02-01', 'new-ref');
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_booking.slots') IS NULL THEN 0
+      WHEN EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'slots_room_day_uniq' AND condeferrable)
+        OR (SELECT booking_ref FROM walrus_mid_booking.slots WHERE room = 'A' AND day = DATE '2026-02-01') <> 'new-ref'
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Воспроизведите вызов reserve_room и посмотрите ограничение slots_room_day_uniq в pg_constraint (condeferrable, condeferred)."
+- "ON CONFLICT не поддерживает отложенные уникальные ограничения в качестве арбитра; ограничение нужно сделать немедленным или обойтись без ON CONFLICT."
+- "Проверочный ремонт: DROP CONSTRAINT и ADD CONSTRAINT ... UNIQUE (room, day) без DEFERRABLE, затем повторите reserve_room."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_booking'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:reservation-upsert-rejected') THEN
+        DROP SCHEMA walrus_mid_booking CASCADE;
+      END IF;
+    END;
+    $walrus$;

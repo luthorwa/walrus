@@ -1,0 +1,80 @@
+# Walrus :: middle SQL, рекурсивный AFTER UPDATE триггер
+
+id: 152
+grade: middle
+category: sql-correctness
+title: article-publish-hits-stack-depth
+description: "Обновление заголовка статьи id=1 в walrus_mid_articles.articles завершается ошибкой stack depth limit exceeded, и заголовок остаётся прежним, хотя триггер articles_touch должен был обновить только updated_at; ожидалось успешное изменение заголовка."
+solution: |
+  Почему возникает. На таблице articles создан триггер AFTER UPDATE FOR EACH ROW, который вызывает функцию touch_updated_at(). Эта функция выполняет UPDATE той же таблицы для строки NEW.id, чтобы проставить updated_at. Обновление снова запускает тот же AFTER UPDATE-триггер, тот снова обновляет строку и так до исчерпания стека вызовов. PostgreSQL прерывает оператор ошибкой stack depth limit exceeded и откатывает изменение заголовка.
+
+  Как исправить. Посмотрите триггеры таблицы в pg_trigger и определение функции touch_updated_at(). Отсоедините рекурсивный триггер и создайте его только на изменение нужного столбца: DROP TRIGGER articles_touch ON walrus_mid_articles.articles; CREATE TRIGGER articles_touch AFTER UPDATE OF title ON walrus_mid_articles.articles FOR EACH ROW EXECUTE FUNCTION walrus_mid_articles.touch_updated_at();. После этого обновление title запустит триггер один раз, а UPDATE updated_at внутри функции уже не вызовет триггер, потому что столбец title не меняется. Повторите UPDATE заголовка и проверьте, что title и updated_at изменились.
+
+  Как не допустить. Не обновляйте ту же таблицу из AFTER-триггера без ограничения столбцов или условия WHEN: это легко приводит к рекурсии. Предпочитайте BEFORE-триггер, который меняет NEW.updated_at без дополнительного UPDATE, либо задавайте AFTER UPDATE OF конкретного столбца. В тестах проверяйте обновление каждой колонки и убеждайтесь, что триггер срабатывает ожидаемое число раз.
+
+  Полезные команды.
+  SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'walrus_mid_articles.articles'::regclass AND NOT tgisinternal; — покажет определение триггера articles_touch.
+  SELECT prosrc FROM pg_proc WHERE oid = 'walrus_mid_articles.touch_updated_at()'::regprocedure; — покажет UPDATE той же таблицы внутри функции.
+  DROP TRIGGER articles_touch ON walrus_mid_articles.articles; CREATE TRIGGER articles_touch AFTER UPDATE OF title ON walrus_mid_articles.articles FOR EACH ROW EXECUTE FUNCTION walrus_mid_articles.touch_updated_at(); — ограничит срабатывание триггера только изменением title.
+  UPDATE walrus_mid_articles.articles SET title = 'Новый заголовок' WHERE id = 1; — проверит, что публикация проходит без рекурсии.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_articles CASCADE;
+      CREATE SCHEMA walrus_mid_articles;
+      COMMENT ON SCHEMA walrus_mid_articles IS 'walrus:article-publish-hits-stack-depth';
+      CREATE TABLE walrus_mid_articles.articles (
+        id integer PRIMARY KEY,
+        title text NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      INSERT INTO walrus_mid_articles.articles (id, title) VALUES (1, 'Старый заголовок');
+      CREATE FUNCTION walrus_mid_articles.touch_updated_at() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        UPDATE walrus_mid_articles.articles
+        SET updated_at = clock_timestamp()
+        WHERE id = NEW.id;
+        RETURN NEW;
+      END;
+      $fn$;
+      CREATE TRIGGER articles_touch
+        AFTER UPDATE ON walrus_mid_articles.articles
+        FOR EACH ROW EXECUTE FUNCTION walrus_mid_articles.touch_updated_at();
+    END;
+    $walrus$;
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c "psql -X -q -d postgres -v ON_ERROR_STOP=1 -c \"UPDATE walrus_mid_articles.articles SET title = 'Новый заголовок' WHERE id = 1\"" || true
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_articles.articles') IS NULL THEN 0
+      WHEN (SELECT title FROM walrus_mid_articles.articles WHERE id = 1) = 'Старый заголовок' THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Воспроизведите UPDATE статьи и посмотрите триггеры таблицы в pg_trigger вместе с определением функции."
+- "AFTER UPDATE-триггер обновляет ту же строку таблицы, поэтому снова вызывает себя; стек вызовов переполняется."
+- "Проверочный ремонт: пересоздайте триггер как AFTER UPDATE OF title, тогда внутренний UPDATE updated_at не будет запускать его повторно."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_articles'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:article-publish-hits-stack-depth') THEN
+        DROP SCHEMA walrus_mid_articles CASCADE;
+      END IF;
+    END;
+    $walrus$;

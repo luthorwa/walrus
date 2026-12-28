@@ -1,0 +1,76 @@
+# Walrus :: middle SQL, зависимость представления от удаляемого столбца
+
+id: 165
+grade: middle
+category: sql-correctness
+title: catalog-migration-cannot-drop-column
+description: "Миграция удаляет устаревший столбец legacy_code из таблицы walrus_mid_catalog.products командой ALTER TABLE ... DROP COLUMN, но падает с ошибкой cannot drop column legacy_code ... because other objects depend on it; столбец остался, а представление product_cards по-прежнему содержит legacy_code."
+solution: |
+  Почему возникает. Представление product_cards определено как SELECT id, name, legacy_code FROM products, поэтому от столбца legacy_code зависит объект представления. PostgreSQL не позволяет удалить столбец, от которого зависит другой объект, без явного DROP ... CASCADE или предварительного удаления/пересоздания зависимого представления; иначе представление стало бы невалидным.
+
+  Как исправить. Посмотрите зависимости столбца через pg_depend и определение product_cards. Если столбец действительно больше не нужен, удалите представление, удалите столбец и создайте представление заново без него: DROP VIEW walrus_mid_catalog.product_cards; ALTER TABLE walrus_mid_catalog.products DROP COLUMN legacy_code; CREATE VIEW walrus_mid_catalog.product_cards AS SELECT id, name FROM walrus_mid_catalog.products;. После этого SELECT * FROM product_cards должен возвращать id и name, а столбца legacy_code в products быть не должно. Не используйте DROP COLUMN CASCADE, если не хотите неожиданно потерять представление.
+
+  Как не допустить. Перед удалением столбцов проверяйте зависимости через pg_depend и pg_rewrite, а миграции представлений выполняйте в правильном порядке: сначала пересоздайте представления без удаляемого столбца, затем удаляйте столбец. Избегайте SELECT * в определениях представлений, перечисляйте столбцы явно. Добавляйте в CI проверку миграций на базе с существующими представлениями.
+
+  Полезные команды.
+  SELECT pg_get_viewdef('walrus_mid_catalog.product_cards'::regclass, true); — покажет использование legacy_code в представлении.
+  SELECT classid::regclass, objid::regclass, refobjid::regclass FROM pg_depend WHERE refobjid = 'walrus_mid_catalog.products'::regclass; — покажет зависимость представления от таблицы.
+  DROP VIEW walrus_mid_catalog.product_cards; ALTER TABLE walrus_mid_catalog.products DROP COLUMN legacy_code; — удалит зависимость и столбец в правильном порядке.
+  CREATE VIEW walrus_mid_catalog.product_cards AS SELECT id, name FROM walrus_mid_catalog.products; — вернёт представление без удалённого столбца.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_catalog CASCADE;
+      CREATE SCHEMA walrus_mid_catalog;
+      COMMENT ON SCHEMA walrus_mid_catalog IS 'walrus:catalog-migration-cannot-drop-column';
+      CREATE TABLE walrus_mid_catalog.products (
+        id integer PRIMARY KEY,
+        name text NOT NULL,
+        legacy_code text
+      );
+      INSERT INTO walrus_mid_catalog.products VALUES (1, 'Стол', 'OLD-1');
+      CREATE VIEW walrus_mid_catalog.product_cards AS
+        SELECT id, name, legacy_code FROM walrus_mid_catalog.products;
+      BEGIN
+        ALTER TABLE walrus_mid_catalog.products DROP COLUMN legacy_code;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_catalog.products') IS NULL THEN 0
+      WHEN EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = 'walrus_mid_catalog.products'::regclass
+          AND attname = 'legacy_code'
+          AND NOT attisdropped
+      ) OR to_regclass('walrus_mid_catalog.product_cards') IS NULL
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите текст ошибки DROP COLUMN, определение product_cards и зависимости столбца в pg_depend."
+- "Представление product_cards зависит от legacy_code; сначала нужно убрать зависимость, пересоздав представление без этого столбца."
+- "Проверочный ремонт: DROP VIEW product_cards; ALTER TABLE products DROP COLUMN legacy_code; CREATE VIEW product_cards AS SELECT id, name FROM products;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_catalog'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:catalog-migration-cannot-drop-column') THEN
+        DROP SCHEMA walrus_mid_catalog CASCADE;
+      END IF;
+    END;
+    $walrus$;

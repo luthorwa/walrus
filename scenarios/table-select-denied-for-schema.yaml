@@ -1,0 +1,63 @@
+# Walrus :: junior SQL, нет USAGE на схему при наличии SELECT на таблицу
+
+id: 127
+grade: junior
+category: sql-correctness
+title: table-select-denied-for-schema
+description: "Роль walrus_jr_schema_acl_reader при SELECT из таблицы walrus_jr_schema_acl.items получает permission denied for schema walrus_jr_schema_acl, хотя SELECT на таблицу items роли выдан."
+solution: |
+  Почему возникает. Для доступа к таблице PostgreSQL проверяет два уровня прав: USAGE на схему и SELECT на саму таблицу. Роли выдали только SELECT на items, а USAGE на схему walrus_jr_schema_acl не дали, поэтому запрос отклоняется ещё на проверке схемы.
+
+  Как исправить. Проверьте has_schema_privilege и has_table_privilege для роли: SELECT даёт true, USAGE — false. Выдайте GRANT USAGE ON SCHEMA walrus_jr_schema_acl TO walrus_jr_schema_acl_reader; после этого SET ROLE и SELECT из items должны проходить. Не выдавайте лишних прав: достаточно USAGE на схему, CREATE не нужен.
+
+  Как не допустить. В миграциях выдавайте права на схему вместе с правами на объекты и проверяйте матрицу доступа под реальной ролью. Для новых таблиц учитывайте default privileges и не полагайтесь только на GRANT SELECT на таблицу.
+
+  Полезные команды.
+  SELECT has_schema_privilege('walrus_jr_schema_acl_reader', 'walrus_jr_schema_acl', 'USAGE') AS schema_usage, has_table_privilege('walrus_jr_schema_acl_reader', 'walrus_jr_schema_acl.items', 'SELECT') AS table_select; — покажет false и true.
+  SET ROLE walrus_jr_schema_acl_reader; SELECT * FROM walrus_jr_schema_acl.items; RESET ROLE; — воспроизведёт permission denied for schema.
+  GRANT USAGE ON SCHEMA walrus_jr_schema_acl TO walrus_jr_schema_acl_reader; — откроет доступ к объектам схемы при наличии прав на них.
+  SELECT has_schema_privilege('walrus_jr_schema_acl_reader', 'walrus_jr_schema_acl', 'USAGE'); — после ремонта должен вернуть true.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_schema_acl;
+      COMMENT ON SCHEMA walrus_jr_schema_acl IS 'walrus:table-select-denied-for-schema';
+      CREATE ROLE walrus_jr_schema_acl_reader NOLOGIN;
+      CREATE TABLE walrus_jr_schema_acl.items (id integer PRIMARY KEY, name text NOT NULL);
+      INSERT INTO walrus_jr_schema_acl.items VALUES (1, 'first');
+      GRANT SELECT ON walrus_jr_schema_acl.items TO walrus_jr_schema_acl_reader;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN has_table_privilege('walrus_jr_schema_acl_reader', 'walrus_jr_schema_acl.items', 'SELECT')
+      AND NOT has_schema_privilege('walrus_jr_schema_acl_reader', 'walrus_jr_schema_acl', 'USAGE')
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните has_table_privilege и has_schema_privilege для роли walrus_jr_schema_acl_reader."
+- "SELECT на таблицу не работает без USAGE на схему. Выдайте недостающее право на схему."
+- "Проверочный ремонт: GRANT USAGE ON SCHEMA walrus_jr_schema_acl TO walrus_jr_schema_acl_reader;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_schema_acl'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:table-select-denied-for-schema') THEN
+        DROP TABLE IF EXISTS walrus_jr_schema_acl.items;
+        REVOKE USAGE ON SCHEMA walrus_jr_schema_acl FROM walrus_jr_schema_acl_reader;
+        DROP ROLE IF EXISTS walrus_jr_schema_acl_reader;
+        DROP SCHEMA walrus_jr_schema_acl;
+      END IF;
+    END;
+    $walrus$;

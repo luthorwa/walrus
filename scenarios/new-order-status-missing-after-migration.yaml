@@ -1,0 +1,81 @@
+# Walrus :: middle SQL, новое значение enum в той же транзакции
+
+id: 146
+grade: middle
+category: sql-correctness
+title: new-order-status-missing-after-migration
+description: "Миграция добавляет статус shipped в enum walrus_mid_enum.order_state и в той же транзакции переводит заказ id=1 на shipped, но завершается ошибкой unsafe use of new value \"shipped\" of enum type order_state; статус отсутствует, а заказ остался new."
+solution: |
+  Почему возникает. PostgreSQL разрешает ALTER TYPE ... ADD VALUE внутри транзакции, но новое значение нельзя использовать до фиксации этой транзакции. Миграция выполняет ADD VALUE и UPDATE в одном BEGIN ... COMMIT, поэтому UPDATE получает ошибку 55P04 unsafe use of new value, и вся транзакция откатывается вместе с добавленным значением и обновлением заказа.
+
+  Как исправить. Сначала проверьте список enum-значений в pg_enum и состояние заказа id=1. Разделите миграцию на две транзакции: сначала ALTER TYPE walrus_mid_enum.order_state ADD VALUE 'shipped'; и COMMIT, затем отдельной командой или транзакцией UPDATE walrus_mid_enum.orders SET state = 'shipped' WHERE id = 1;. После этого убедитесь, что значение shipped присутствует в enum и заказ переведён в него. Если миграционный инструмент оборачивает весь файл в транзакцию, вынесите добавление enum-значения в отдельную непривязанную миграцию или добавьте значение заранее.
+
+  Как не допустить. Планируйте изменения enum заранее и отделяйте добавление значений от их использования в DDL/DML. В миграционных системах проверяйте, не выполняется ли весь скрипт в одной транзакции, и для операций, требующих отдельной фиксации, используйте отдельные migration-файлы. Добавляйте тест миграции на чистой базе, который проверяет и наличие значения в pg_enum, и возможность записать его в таблицу.
+
+  Полезные команды.
+  SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'walrus_mid_enum' AND t.typname = 'order_state' ORDER BY e.enumsortorder; — покажет текущие значения enum.
+  SELECT id, state FROM walrus_mid_enum.orders; — покажет, что заказ id=1 остался в статусе new.
+  ALTER TYPE walrus_mid_enum.order_state ADD VALUE 'shipped'; — отдельная транзакция для добавления значения enum.
+  UPDATE walrus_mid_enum.orders SET state = 'shipped' WHERE id = 1; — следующая транзакция, которая уже может использовать новое значение.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_enum CASCADE;
+      CREATE SCHEMA walrus_mid_enum;
+      COMMENT ON SCHEMA walrus_mid_enum IS 'walrus:new-order-status-missing-after-migration';
+      CREATE TYPE walrus_mid_enum.order_state AS ENUM ('new', 'paid');
+      CREATE TABLE walrus_mid_enum.orders (
+        id integer PRIMARY KEY,
+        state walrus_mid_enum.order_state NOT NULL
+      );
+      INSERT INTO walrus_mid_enum.orders VALUES (1, 'new');
+    END;
+    $walrus$;
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL' || true
+    BEGIN;
+    ALTER TYPE walrus_mid_enum.order_state ADD VALUE 'shipped';
+    UPDATE walrus_mid_enum.orders SET state = 'shipped' WHERE id = 1;
+    COMMIT;
+    SQL
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_enum.orders') IS NULL THEN 0
+      WHEN NOT EXISTS (
+        SELECT 1 FROM pg_enum e
+        JOIN pg_type t ON t.oid = e.enumtypid
+        JOIN pg_namespace n ON n.oid = t.typnamespace
+        WHERE n.nspname = 'walrus_mid_enum'
+          AND t.typname = 'order_state'
+          AND e.enumlabel = 'shipped'
+      ) THEN 1
+      WHEN (SELECT state::text FROM walrus_mid_enum.orders WHERE id = 1) <> 'shipped' THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите значения enum через pg_enum и состояние заказа в walrus_mid_enum.orders."
+- "Новое значение enum нельзя использовать в той же транзакции, в которой оно добавлено; нужно сначала зафиксировать ALTER TYPE ... ADD VALUE."
+- "Проверочный ремонт: выполните ALTER TYPE ... ADD VALUE 'shipped' отдельной транзакцией, затем отдельной командой обновите заказ id=1."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_enum'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:new-order-status-missing-after-migration') THEN
+        DROP SCHEMA walrus_mid_enum CASCADE;
+      END IF;
+    END;
+    $walrus$;

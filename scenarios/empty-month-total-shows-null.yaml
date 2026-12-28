@@ -1,0 +1,69 @@
+# Walrus :: junior SQL, SUM по пустому месяцу после LEFT JOIN даёт NULL
+
+id: 106
+grade: junior
+category: sql-correctness
+title: empty-month-total-shows-null
+description: "В помесячном отчёте walrus_jr_empty_month.monthly_totals за февраль 2026 года столбец total пустой (NULL), хотя за январь сумма равна 300; ожидалось значение 0 для месяца без платежей."
+solution: |
+  Почему возникает. Представление соединяет календарь месяцев с платежами через LEFT JOIN и затем группирует строки. За февраль платежей нет, поэтому после LEFT JOIN в группе остаётся одна строка с NULL вместо суммы; агрегатная функция SUM по NULL возвращает NULL, а не ноль.
+
+  Как исправить. Проверьте, что для февраля в представлении одна строка с total IS NULL. Оберните агрегат в COALESCE(sum(p.amount), 0), чтобы отсутствие платежей давало ноль, и сравните итог с отдельным подсчётом по payments. После пересоздания представления январь должен по-прежнему показывать 300, а февраль — 0.
+
+  Как не допустить. Явно задавайте значение по умолчанию для агрегатов над необязательными связями и покрывайте тестом месяц без исходных строк. В отчётах с календарём храните правило «нет строк — ноль» в одном месте, чтобы новый отчёт не повторял ошибку.
+
+  Полезные команды.
+  SELECT * FROM walrus_jr_empty_month.monthly_totals ORDER BY month; — покажет строку февраля с NULL в total.
+  SELECT pg_get_viewdef('walrus_jr_empty_month.monthly_totals'::regclass, true); — покажет LEFT JOIN и SUM без обработки пустой группы.
+  CREATE OR REPLACE VIEW walrus_jr_empty_month.monthly_totals AS SELECT m.month, COALESCE(sum(p.amount), 0) AS total FROM walrus_jr_empty_month.months m LEFT JOIN walrus_jr_empty_month.payments p ON p.paid_on >= m.month AND p.paid_on < (m.month + interval '1 month') GROUP BY m.month; — вернёт 0 для февраля, сохранив 300 для января.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_empty_month;
+      COMMENT ON SCHEMA walrus_jr_empty_month IS 'walrus:empty-month-total-shows-null';
+      CREATE TABLE walrus_jr_empty_month.months (month date PRIMARY KEY);
+      CREATE TABLE walrus_jr_empty_month.payments (id integer PRIMARY KEY, paid_on date NOT NULL, amount integer NOT NULL);
+      INSERT INTO walrus_jr_empty_month.months VALUES (DATE '2026-01-01'), (DATE '2026-02-01');
+      INSERT INTO walrus_jr_empty_month.payments VALUES (1, DATE '2026-01-10', 100), (2, DATE '2026-01-20', 200);
+      CREATE VIEW walrus_jr_empty_month.monthly_totals AS
+        SELECT m.month, sum(p.amount) AS total
+        FROM walrus_jr_empty_month.months m
+        LEFT JOIN walrus_jr_empty_month.payments p
+          ON p.paid_on >= m.month AND p.paid_on < (m.month + interval '1 month')
+        GROUP BY m.month;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM walrus_jr_empty_month.monthly_totals
+      WHERE month = DATE '2026-02-01' AND total IS NULL
+    ) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите строку февраля в monthly_totals и сравните её с COUNT платежей за февраль."
+- "SUM по пустой группе после LEFT JOIN даёт NULL. Нужен COALESCE вокруг агрегата."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_empty_month.monthly_totals AS SELECT m.month, COALESCE(sum(p.amount), 0) AS total FROM walrus_jr_empty_month.months m LEFT JOIN walrus_jr_empty_month.payments p ON p.paid_on >= m.month AND p.paid_on < (m.month + interval '1 month') GROUP BY m.month;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_empty_month'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:empty-month-total-shows-null') THEN
+        DROP VIEW IF EXISTS walrus_jr_empty_month.monthly_totals;
+        DROP TABLE IF EXISTS walrus_jr_empty_month.payments;
+        DROP TABLE IF EXISTS walrus_jr_empty_month.months;
+        DROP SCHEMA walrus_jr_empty_month;
+      END IF;
+    END;
+    $walrus$;

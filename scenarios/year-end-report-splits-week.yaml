@@ -1,0 +1,72 @@
+# Walrus :: middle SQL, ISO-неделя и календарный год в to_char
+
+id: 167
+grade: middle
+category: sql-correctness
+title: year-end-report-splits-week
+description: "Недельный отчёт walrus_mid_weekly.weekly_stats за конец декабря 2025 и начало января 2026 показывает две строки 2025-W01 и 2026-W01 для доставок 29.12.2025 и 02.01.2026, хотя обе даты относятся к одной ISO-неделе; ожидалась одна строка 2026-W01 с двумя доставками."
+solution: |
+  Почему возникает. Представление формирует метку через to_char(delivered_at, 'YYYY-"W"IW'). Шаблон IW возвращает номер ISO-недели, но YYYY берёт календарный год. Для 29 декабря 2025 года календарный год ещё 2025, хотя ISO-неделя уже относится к 2026 году (неделя 01), поэтому отчёт разделяет одну ISO-неделю на 2025-W01 и 2026-W01.
+
+  Как исправить. Замените календарный год на ISO-год в формате to_char: to_char(delivered_at, 'IYYY-"W"IW'). Тогда обе даты дадут 2026-W01 и сгруппируются в одну строку с количеством 2. Пересоздайте представление weekly_stats с этим выражением и проверьте SELECT week_label, deliveries FROM weekly_stats;. Если отчёт строится в приложении, используйте isoyear и week из date_part или ISO-форматирование.
+
+  Как не допустить. Не смешивайте в одной метке ISO-неделю и календарный год: для ISO-календаря используйте IYYY и IW (или isoyear/week). Покрывайте тестами границы года, когда 29–31 декабря относятся к первой неделе следующего ISO-года, и периоды вокруг 1 января. Документируйте в отчёте, по какому календарю считается неделя.
+
+  Полезные команды.
+  SELECT delivered_at, to_char(delivered_at, 'YYYY-"W"IW') AS old_label, to_char(delivered_at, 'IYYY-"W"IW') AS iso_label FROM walrus_mid_weekly.deliveries ORDER BY delivered_at; — сравнит календарный и ISO-год для дат.
+  SELECT week_label, deliveries FROM walrus_mid_weekly.weekly_stats; — покажет разделение на 2025-W01 и 2026-W01.
+  CREATE OR REPLACE VIEW walrus_mid_weekly.weekly_stats AS SELECT to_char(delivered_at, 'IYYY-"W"IW') AS week_label, count(*)::integer AS deliveries FROM walrus_mid_weekly.deliveries GROUP BY 1 ORDER BY 1; — исправит метку ISO-недели.
+  SELECT week_label, deliveries FROM walrus_mid_weekly.weekly_stats; — после исправления должна остаться одна строка 2026-W01 с deliveries = 2.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_weekly CASCADE;
+      CREATE SCHEMA walrus_mid_weekly;
+      COMMENT ON SCHEMA walrus_mid_weekly IS 'walrus:year-end-report-splits-week';
+      CREATE TABLE walrus_mid_weekly.deliveries (
+        id integer PRIMARY KEY,
+        delivered_at timestamptz NOT NULL
+      );
+      INSERT INTO walrus_mid_weekly.deliveries VALUES
+        (1, TIMESTAMPTZ '2025-12-29 10:00:00+00'),
+        (2, TIMESTAMPTZ '2026-01-02 12:00:00+00');
+      CREATE VIEW walrus_mid_weekly.weekly_stats AS
+        SELECT to_char(delivered_at, 'YYYY-"W"IW') AS week_label,
+               count(*)::integer AS deliveries
+        FROM walrus_mid_weekly.deliveries
+        GROUP BY 1
+        ORDER BY 1;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_weekly.weekly_stats') IS NULL THEN 0
+      WHEN (SELECT count(*) FROM walrus_mid_weekly.weekly_stats) <> 1
+        OR EXISTS (SELECT 1 FROM walrus_mid_weekly.weekly_stats WHERE week_label <> '2026-W01')
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните формат метки week_label в weekly_stats с ISO-неделями дат delivered_at; проверьте to_char с YYYY и IYYY."
+- "IW возвращает ISO-неделю, а YYYY — календарный год; для конца декабря нужен ISO-год IYYY."
+- "Проверочный ремонт: пересоздайте представление с форматом IYYY-\"W\"IW."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_weekly'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:year-end-report-splits-week') THEN
+        DROP SCHEMA walrus_mid_weekly CASCADE;
+      END IF;
+    END;
+    $walrus$;

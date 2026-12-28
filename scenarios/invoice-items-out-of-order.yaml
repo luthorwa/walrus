@@ -1,0 +1,77 @@
+# Walrus :: middle SQL, порядок строк в string_agg
+
+id: 149
+grade: middle
+category: sql-correctness
+title: invoice-items-out-of-order
+description: "В представлении walrus_mid_invoice_text.invoice_summary для накладной id=1 список товаров выводится как \"Монитор, Кабель, Клавиатура\", хотя в invoice_lines строки имеют номера 1, 2, 3 и ожидался порядок \"Монитор, Клавиатура, Кабель\"."
+solution: |
+  Почему возникает. Представление invoice_summary собирает названия товаров функцией string_agg(item, ', ') без указания порядка внутри агрегата. PostgreSQL не обязан сортировать строки для агрегатной функции: он обрабатывает их в порядке, который дал план чтения таблицы, а здесь строки физически лежат в порядке вставки 1, 3, 2. Поэтому список получается перестановленным, хотя номера line_no в данных правильные.
+
+  Как исправить. Проверьте определение представления и физический порядок строк в invoice_lines. Пересоздайте представление, добавив сортировку внутрь агрегата: CREATE OR REPLACE VIEW walrus_mid_invoice_text.invoice_summary AS SELECT invoice_id, string_agg(item, ', ' ORDER BY line_no) AS items FROM walrus_mid_invoice_text.invoice_lines GROUP BY invoice_id;. После этого для накладной id=1 должен вернуться порядок line_no 1, 2, 3. Если представление используется в других запросах, убедитесь, что порядок строк задаётся и на внешнем уровне там, где он важен.
+
+  Как не допустить. Для агрегатных функций string_agg, array_agg и json_agg всегда указывайте ORDER BY, если результат зависит от порядка. Не полагайтесь на физический порядок строк в таблице или на порядок вставки. Добавляйте тесты, которые вставляют строки не по порядку и проверяют итоговую строку отчёта.
+
+  Полезные команды.
+  SELECT invoice_id, line_no, item FROM walrus_mid_invoice_text.invoice_lines ORDER BY invoice_id, line_no; — покажет правильный порядок строк по line_no.
+  SELECT invoice_id, items FROM walrus_mid_invoice_text.invoice_summary; — покажет текущий порядок в списке товаров.
+  SELECT pg_get_viewdef('walrus_mid_invoice_text.invoice_summary'::regclass, true); — покажет, что string_agg вызывается без ORDER BY.
+  CREATE OR REPLACE VIEW walrus_mid_invoice_text.invoice_summary AS SELECT invoice_id, string_agg(item, ', ' ORDER BY line_no) AS items FROM walrus_mid_invoice_text.invoice_lines GROUP BY invoice_id; — зафиксирует порядок товаров в агрегате.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_invoice_text CASCADE;
+      CREATE SCHEMA walrus_mid_invoice_text;
+      COMMENT ON SCHEMA walrus_mid_invoice_text IS 'walrus:invoice-items-out-of-order';
+      CREATE TABLE walrus_mid_invoice_text.invoice_lines (
+        invoice_id integer NOT NULL,
+        line_no integer NOT NULL,
+        item text NOT NULL,
+        PRIMARY KEY (invoice_id, line_no)
+      );
+      INSERT INTO walrus_mid_invoice_text.invoice_lines VALUES
+        (1, 1, 'Монитор'),
+        (1, 3, 'Кабель'),
+        (1, 2, 'Клавиатура');
+      CREATE VIEW walrus_mid_invoice_text.invoice_summary AS
+        SELECT invoice_id, string_agg(item, ', ') AS items
+        FROM walrus_mid_invoice_text.invoice_lines
+        GROUP BY invoice_id;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_invoice_text.invoice_summary') IS NULL THEN 0
+      WHEN (SELECT items FROM walrus_mid_invoice_text.invoice_summary WHERE invoice_id = 1)
+           IS DISTINCT FROM (
+             SELECT string_agg(item, ', ' ORDER BY line_no)
+             FROM walrus_mid_invoice_text.invoice_lines
+             WHERE invoice_id = 1
+           )
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните порядок строк в invoice_lines по line_no с тем, что отдаёт invoice_summary, и посмотрите pg_get_viewdef."
+- "Агрегатная функция string_agg без ORDER BY обрабатывает строки в порядке плана чтения, а не в порядке номеров строк."
+- "Проверочный ремонт: пересоздайте представление с string_agg(item, ', ' ORDER BY line_no)."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_invoice_text'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:invoice-items-out-of-order') THEN
+        DROP SCHEMA walrus_mid_invoice_text CASCADE;
+      END IF;
+    END;
+    $walrus$;

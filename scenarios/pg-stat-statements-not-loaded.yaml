@@ -1,0 +1,104 @@
+# Walrus :: middle OPS, библиотека pg_stat_statements не загружена после рестарта
+
+id: 136
+grade: middle
+category: ops-incident
+title: pg-stat-statements-not-loaded
+description: "Расширение pg_stat_statements установлено в базе postgres, но запрос SELECT count(*) FROM pg_stat_statements падает с ERROR: pg_stat_statements must be loaded via shared_preload_libraries; статистика запросов недоступна, хотя расширение присутствует в pg_extension."
+solution: |
+  Почему возникает. Расширение создаёт SQL-объекты, но сбор статистики выполняет библиотека C, которая должна быть загружена в память postmaster при старте через shared_preload_libraries. В postgresql.auto.conf для этого параметра записано 'pg_prewarm', поэтому после перезапуска узла PostgreSQL загрузил pg_prewarm, а не pg_stat_statements. Обычный pg_reload_conf() только выставляет pending_restart для параметра уровня postmaster и не меняет уже загруженные библиотеки, поэтому запрос к pg_stat_statements возвращает ошибку.
+
+  Как исправить. Проверьте установленное расширение и действующее значение: SELECT extname FROM pg_extension WHERE extname = 'pg_stat_statements'; SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries';. Верните штатное значение из postgresql.conf через ALTER SYSTEM RESET shared_preload_libraries; затем SELECT pg_reload_conf(); и дождитесь pending_restart = true. Примените изменение рестартом узла: patronictl restart walrus --role primary --force. После старта убедитесь, что current_setting('shared_preload_libraries') содержит pg_stat_statements, а SELECT count(*) FROM pg_stat_statements выполняется без ошибки. Если параметр задаётся через DCS Patroni или конфиг-менеджмент, исправьте источник и раскатайте на все узлы.
+
+  Как не допустить. Не меняйте shared_preload_libraries разовыми ALTER SYSTEM: этот параметр читается только при старте postmaster и легко остаётся расхождение между файлом, памятью и ожидающими рестарта узлами. Храните список библиотек в управляемой конфигурации, проверяйте pending_restart после reload и тестируйте доступность pg_stat_statements после каждого рестарта. Помните, что pg_stat_statements нужно не только подключить в shared_preload_libraries, но и создать расширение CREATE EXTENSION в нужной базе; при мониторинге проверяйте оба условия.
+
+  Полезные команды.
+  SELECT extname FROM pg_extension WHERE extname = 'pg_stat_statements'; — покажет, создано ли расширение в текущей базе.
+  SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries'; — покажет загруженное значение, источник переопределения и необходимость рестарта.
+  ALTER SYSTEM RESET shared_preload_libraries; SELECT pg_reload_conf(); — вернёт значение из postgresql.conf и пометит узел как ожидающий рестарта.
+  patronictl restart walrus --role primary --force — перезапустит узел и загрузит библиотеку; после этого SELECT count(*) FROM pg_stat_statements должен работать.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM SET shared_preload_libraries = 'pg_prewarm';
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      pending=$(su postgres -c "psql -X -At -d postgres -c \"SELECT pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries'\"" 2>/dev/null || true)
+      if [ "$pending" = "t" ]; then break; fi
+      sleep 1
+    done
+    patronictl restart walrus --role primary --force
+    for i in $(seq 1 60); do
+      rec=$(su postgres -c "psql -X -At -d postgres -c 'SELECT pg_is_in_recovery()'" 2>/dev/null || true)
+      if [ "$rec" = "f" ]; then break; fi
+      sleep 1
+    done
+    for i in $(seq 1 30); do
+      loaded=$(su postgres -c "psql -X -At -d postgres -c \"SELECT current_setting('shared_preload_libraries')\"" 2>/dev/null || true)
+      if [ "$loaded" = "pg_prewarm" ]; then break; fi
+      sleep 1
+    done
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    out=$(su postgres -c "psql -X -At -d postgres -c 'SELECT count(*) FROM pg_stat_statements'" 2>&1) && { echo false; exit 0; }
+    if printf '%s' "$out" | grep -q 'pg_stat_statements must be loaded via shared_preload_libraries'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Проверьте расширение и загруженные библиотеки: SELECT extname FROM pg_extension; SELECT name, setting, source, pending_restart FROM pg_settings WHERE name = 'shared_preload_libraries';"
+- "Библиотека pg_stat_statements не загружена при старте postmaster: параметр shared_preload_libraries переопределён на pg_prewarm, а pg_reload_conf() лишь выставляет pending_restart."
+- "Проверочный ремонт: ALTER SYSTEM RESET shared_preload_libraries; SELECT pg_reload_conf(); затем patronictl restart walrus --role primary --force и проверьте SELECT count(*) FROM pg_stat_statements;"
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET shared_preload_libraries;
+    SELECT pg_reload_conf();
+    SQL
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET shared_preload_libraries;
+    SELECT pg_reload_conf();
+    SQL
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    ALTER SYSTEM RESET shared_preload_libraries;
+    SELECT pg_reload_conf();
+    SQL
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    patronictl restart walrus --role primary --force
+    for i in $(seq 1 60); do
+      rec=$(su postgres -c "psql -X -At -d postgres -c 'SELECT pg_is_in_recovery()'" 2>/dev/null || true)
+      cnt=$(su postgres -c "psql -X -At -d postgres -c 'SELECT count(*) FROM pg_stat_statements'" 2>/dev/null || true)
+      if [ "$rec" = "f" ] && [ -n "$cnt" ]; then break; fi
+      sleep 1
+    done
+    patronictl restart walrus --role replica --force || true
+    for i in $(seq 1 60); do
+      streaming=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_stat_replication WHERE state = 'streaming'\"" 2>/dev/null || true)
+      if [ "$streaming" = "2" ]; then break; fi
+      sleep 1
+    done

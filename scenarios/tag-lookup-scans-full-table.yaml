@@ -1,0 +1,81 @@
+# Walrus :: middle SQL, jsonb_path_ops не поддерживает оператор ?
+
+id: 154
+grade: middle
+category: sql-correctness
+title: tag-lookup-scans-full-table
+description: "Поиск товаров с меткой sale фильтром tags ? 'sale' в таблице walrus_mid_product_tags.products читает все 20000 строк через Seq Scan, хотя GIN-индекс products_tags_gin по tags создан; ожидалось использование индекса."
+solution: |
+  Почему возникает. Индекс products_tags_gin построен с операторным классом jsonb_path_ops. Этот класс хранит только хеши путей для операторов вложенности и не поддерживает проверку существования ключа оператором ? (а также ?| и ?&). Для условия tags ? 'sale' планировщик не может использовать такой GIN-индекс и выбирает Seq Scan по всей таблице.
+
+  Как исправить. Посмотрите определение индекса в pg_indexes и проверьте его операторный класс через pg_opclass или pg_get_indexdef. Пересоздайте индекс с операторным классом jsonb_ops по умолчанию: DROP INDEX walrus_mid_product_tags.products_tags_gin; CREATE INDEX products_tags_gin ON walrus_mid_product_tags.products USING gin (tags); ANALYZE walrus_mid_product_tags.products;. После этого EXPLAIN для запроса с tags ? 'sale' должен показать Bitmap Index Scan/Bitmap Heap Scan, а не Seq Scan.
+
+  Как не допустить. Выбирайте операторный класс GIN осознанно: jsonb_path_ops компактнее и быстрее для @>, но поддерживает ограниченный набор операторов; если нужны ?, ?|, ?&, используйте jsonb_ops. Покрывайте тестами планы всех типов поиска по jsonb и сравнивайте их с используемым типом индекса. После пересоздания индекса всегда запускайте ANALYZE.
+
+  Полезные команды.
+  SELECT indexdef FROM pg_indexes WHERE schemaname = 'walrus_mid_product_tags' AND indexname = 'products_tags_gin'; — покажет операторный класс jsonb_path_ops.
+  EXPLAIN (ANALYZE, BUFFERS) SELECT id, title FROM walrus_mid_product_tags.products WHERE tags ? 'sale'; — покажет Seq Scan до исправления.
+  SELECT walrus_mid_product_tags.plan_node(); — вернёт Seq Scan до пересоздания индекса и Index после него.
+  CREATE INDEX products_tags_gin_ops ON walrus_mid_product_tags.products USING gin (tags); — создаст GIN-индекс с jsonb_ops, поддерживающий оператор ?.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_product_tags CASCADE;
+      CREATE SCHEMA walrus_mid_product_tags;
+      COMMENT ON SCHEMA walrus_mid_product_tags IS 'walrus:tag-lookup-scans-full-table';
+      CREATE TABLE walrus_mid_product_tags.products (
+        id integer PRIMARY KEY,
+        title text NOT NULL,
+        tags jsonb NOT NULL
+      );
+      INSERT INTO walrus_mid_product_tags.products
+      SELECT g,
+             'Товар ' || g,
+             CASE WHEN g % 1000 = 0
+                  THEN jsonb_build_object('sale', true, 'category', 'misc')
+                  ELSE jsonb_build_object('category', 'misc')
+             END
+      FROM generate_series(1, 20000) AS g;
+      CREATE INDEX products_tags_gin ON walrus_mid_product_tags.products
+        USING gin (tags jsonb_path_ops);
+      ANALYZE walrus_mid_product_tags.products;
+      CREATE FUNCTION walrus_mid_product_tags.plan_node() RETURNS text LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id, title FROM walrus_mid_product_tags.products WHERE tags ? ''sale''' INTO p;
+        IF p::text LIKE '%Seq Scan%' THEN
+          RETURN 'Seq Scan';
+        ELSE
+          RETURN 'Index';
+        END IF;
+      END;
+      $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: SELECT walrus_mid_product_tags.plan_node();
+  expect: "Seq Scan"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение products_tags_gin в pg_indexes и его операторный класс, затем EXPLAIN запроса с tags ? 'sale'."
+- "jsonb_path_ops не поддерживает оператор существования ключа ?; для него нужен операторный класс jsonb_ops."
+- "Проверочный ремонт: пересоздайте products_tags_gin без jsonb_path_ops (USING gin (tags)) и выполните ANALYZE."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_product_tags'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:tag-lookup-scans-full-table') THEN
+        DROP SCHEMA walrus_mid_product_tags CASCADE;
+      END IF;
+    END;
+    $walrus$;

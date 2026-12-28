@@ -1,0 +1,87 @@
+# Walrus :: junior SQL, две отдельные команды перевода без транзакции
+
+id: 118
+grade: junior
+category: sql-correctness
+title: transfer-leaves-balances-unbalanced
+description: "После перевода 100 рублей со счёта id=1 на счёт id=2 сумма балансов в walrus_jr_transfer.accounts стала 900 вместо 1000: у отправителя списано, получателю не зачислено, а в transfer_log записана ошибка account is closed."
+solution: |
+  Почему возникает. Списание и зачисление выполнялись отдельными SQL-командами без общей транзакции. Списание зафиксировалось сразу, затем триггер закрытого счёта отклонил зачисление, и приложение лишь записало ошибку в журнал, не откатив первое изменение. В результате деньги списаны, но не зачислены.
+
+  Как исправить. Сначала восстановите инвариант: верните списанные 100 рублей на счёт id=1 компенсирующей командой UPDATE accounts SET balance = balance + 100 WHERE id = 1, потому что зачисление на закрытый счёт не прошло. Затем переводите деньги только одной транзакцией: BEGIN; UPDATE accounts SET balance = balance - 100 WHERE id = 1; UPDATE accounts SET balance = balance + 100 WHERE id = 2; COMMIT. При ошибке на втором шаге выполните ROLLBACK, чтобы списание тоже отменилось; проверяйте число затронутых строк и баланс после COMMIT.
+
+  Как не допустить. Не разносите связанные изменения по автокоммит-запросам; используйте транзакции, проверяйте rowcount и обрабатывайте ошибки без частичной фиксации. Для перевода одной командой можно использовать CTE с UPDATE ... RETURNING, а в тестах проверяйте инвариант sum(balance) = expected_total после ошибок.
+
+  Полезные команды.
+  SELECT sum(balance) AS actual, (SELECT total FROM walrus_jr_transfer.expected_total) AS expected FROM walrus_jr_transfer.accounts; — покажет 900 против 1000.
+  SELECT * FROM walrus_jr_transfer.transfer_log ORDER BY id; — покажет запись account is closed от отклонённого зачисления.
+  UPDATE walrus_jr_transfer.accounts SET balance = balance + 100 WHERE id = 1; — компенсируйте списание, чтобы вернуть сумму балансов 1000 после уже случившегося сбоя.
+  SELECT sum(balance) FROM walrus_jr_transfer.accounts; — проверит, что после успешного перевода сумма не изменилась.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_transfer;
+      COMMENT ON SCHEMA walrus_jr_transfer IS 'walrus:transfer-leaves-balances-unbalanced';
+      CREATE TABLE walrus_jr_transfer.accounts (id integer PRIMARY KEY, balance integer NOT NULL, closed_at timestamptz);
+      CREATE TABLE walrus_jr_transfer.expected_total (id integer PRIMARY KEY, total integer NOT NULL);
+      CREATE TABLE walrus_jr_transfer.transfer_log (id serial PRIMARY KEY, error text NOT NULL);
+      INSERT INTO walrus_jr_transfer.accounts VALUES (1, 500, NULL), (2, 500, TIMESTAMPTZ '2026-01-01 00:00:00+00');
+      INSERT INTO walrus_jr_transfer.expected_total VALUES (1, 1000);
+      CREATE FUNCTION walrus_jr_transfer.reject_closed() RETURNS trigger LANGUAGE plpgsql AS $f$
+      BEGIN
+        IF OLD.closed_at IS NOT NULL THEN
+          RAISE EXCEPTION 'account is closed';
+        END IF;
+        RETURN NEW;
+      END; $f$;
+      CREATE TRIGGER accounts_reject_closed BEFORE UPDATE ON walrus_jr_transfer.accounts
+        FOR EACH ROW EXECUTE FUNCTION walrus_jr_transfer.reject_closed();
+    END;
+    $walrus$;
+- type: sql
+  target: primary
+  query: |
+    UPDATE walrus_jr_transfer.accounts SET balance = balance - 100 WHERE id = 1;
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      UPDATE walrus_jr_transfer.accounts SET balance = balance + 100 WHERE id = 2;
+    EXCEPTION WHEN OTHERS THEN
+      INSERT INTO walrus_jr_transfer.transfer_log(error) VALUES (SQLERRM);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT sum(balance) FROM walrus_jr_transfer.accounts)
+      IS DISTINCT FROM (SELECT total FROM walrus_jr_transfer.expected_total WHERE id = 1)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните суммы балансов с expected_total и посмотрите transfer_log и триггер на accounts."
+- "Списание и зачисление прошли отдельными транзакциями. Закрытый счёт отклонил вторую операцию, но первая осталась зафиксированной. Верните 100 на счёт id=1 и впредь объединяйте обе операции в транзакцию."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_transfer'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:transfer-leaves-balances-unbalanced') THEN
+        DROP TABLE IF EXISTS walrus_jr_transfer.transfer_log;
+        DROP TABLE IF EXISTS walrus_jr_transfer.expected_total;
+        DROP TABLE IF EXISTS walrus_jr_transfer.accounts;
+        DROP FUNCTION IF EXISTS walrus_jr_transfer.reject_closed();
+        DROP SCHEMA walrus_jr_transfer;
+      END IF;
+    END;
+    $walrus$;

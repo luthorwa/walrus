@@ -1,0 +1,77 @@
+# Walrus :: middle SQL, порядок NULL в индексе DESC
+
+id: 153
+grade: middle
+category: sql-correctness
+title: top-scores-scan-full-table
+description: "Топ-20 игроков по запросу из walrus_mid_leaderboard.scores с ORDER BY score DESC NULLS LAST LIMIT 20 читает все 20000 строк через Seq Scan и Sort, хотя индекс scores_score_desc_idx по score создан; ожидалось использование индекса."
+solution: |
+  Почему возникает. Индекс scores_score_desc_idx создан как (score DESC), а для DESC PostgreSQL по умолчанию использует порядок NULLS FIRST. Запрос сортирует score DESC NULLS LAST, то есть требует другого порядка NULL, и btree-индекс не может отдать строки в таком порядке без дополнительной сортировки. Планировщик выбирает Seq Scan по всем строкам и Sort, чтобы получить топ-20.
+
+  Как исправить. Сравните определение индекса в pg_indexes и план EXPLAIN (ANALYZE, BUFFERS) запроса с NULLS LAST. Пересоздайте индекс с тем же правилом сортировки NULL: DROP INDEX walrus_mid_leaderboard.scores_score_desc_idx; CREATE INDEX scores_score_desc_idx ON walrus_mid_leaderboard.scores (score DESC NULLS LAST); ANALYZE walrus_mid_leaderboard.scores;. После этого EXPLAIN должен показать Index Scan (или Index Only Scan) без Sort, а запрос топ-20 будет читать только нужные строки.
+
+  Как не допустить. Порядок NULL в определении индекса должен совпадать с порядком в запросах, иначе индекс не используется. Явно указывайте NULLS LAST/FIRST и в индексе, и в запросах, а для проверки планов добавляйте тесты EXPLAIN на ключевые отчёты. Помните, что для DESC по умолчанию NULLS FIRST, а для ASC — NULLS LAST.
+
+  Полезные команды.
+  SELECT indexdef FROM pg_indexes WHERE schemaname = 'walrus_mid_leaderboard' AND indexname = 'scores_score_desc_idx'; — покажет определение индекса без NULLS LAST.
+  EXPLAIN (ANALYZE, BUFFERS) SELECT id, player, score FROM walrus_mid_leaderboard.scores ORDER BY score DESC NULLS LAST LIMIT 20; — покажет Seq Scan и Sort до исправления.
+  SELECT walrus_mid_leaderboard.plan_node(); — вернёт Seq Scan до пересоздания индекса и Index после него.
+  CREATE INDEX scores_score_desc_new_idx ON walrus_mid_leaderboard.scores (score DESC NULLS LAST); — создаст индекс, соответствующий сортировке запроса.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_leaderboard CASCADE;
+      CREATE SCHEMA walrus_mid_leaderboard;
+      COMMENT ON SCHEMA walrus_mid_leaderboard IS 'walrus:top-scores-scan-full-table';
+      CREATE TABLE walrus_mid_leaderboard.scores (
+        id integer PRIMARY KEY,
+        player text NOT NULL,
+        score integer
+      );
+      INSERT INTO walrus_mid_leaderboard.scores
+      SELECT g,
+             'player ' || g,
+             CASE WHEN g % 10 = 0 THEN NULL ELSE g END
+      FROM generate_series(1, 20000) AS g;
+      CREATE INDEX scores_score_desc_idx ON walrus_mid_leaderboard.scores (score DESC);
+      ANALYZE walrus_mid_leaderboard.scores;
+      CREATE FUNCTION walrus_mid_leaderboard.plan_node() RETURNS text LANGUAGE plpgsql AS $f$
+      DECLARE p jsonb;
+      BEGIN
+        EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id, player, score FROM walrus_mid_leaderboard.scores ORDER BY score DESC NULLS LAST LIMIT 20' INTO p;
+        IF p::text LIKE '%Seq Scan%' THEN
+          RETURN 'Seq Scan';
+        ELSE
+          RETURN 'Index';
+        END IF;
+      END;
+      $f$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: SELECT walrus_mid_leaderboard.plan_node();
+  expect: "Seq Scan"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните определение индекса scores_score_desc_idx с ORDER BY в запросе и выполните EXPLAIN (ANALYZE, BUFFERS)."
+- "Индекс (score DESC) сортирует NULL первыми, а запрос требует NULLS LAST; порядок не совпадает, поэтому индекс не подходит."
+- "Проверочный ремонт: пересоздайте индекс как (score DESC NULLS LAST) и выполните ANALYZE таблицы."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_leaderboard'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:top-scores-scan-full-table') THEN
+        DROP SCHEMA walrus_mid_leaderboard CASCADE;
+      END IF;
+    END;
+    $walrus$;

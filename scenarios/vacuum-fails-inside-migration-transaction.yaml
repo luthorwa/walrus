@@ -1,0 +1,65 @@
+# Walrus :: junior SQL, VACUUM внутри транзакции миграции
+
+id: 121
+grade: junior
+category: sql-correctness
+title: vacuum-fails-inside-migration-transaction
+description: "Миграция walrus_jr_vacuum_tx завершилась ошибкой VACUUM cannot run inside a transaction block, а в таблице orders после массового UPDATE остались мёртвые версии; ожидалось, что очистка пройдёт и место освободится."
+solution: |
+  Почему возникает. VACUUM нельзя выполнять внутри транзакции или блока PL/pgSQL. Миграционный раннер оборачивает весь файл в BEGIN/COMMIT, поэтому команда VACUUM откатывается с ошибкой cannot run inside a transaction block, а старые версии строк после массового UPDATE остаются в таблице.
+
+  Как исправить. Вынесите VACUUM из транзакции миграции в отдельный шаг вне BEGIN/COMMIT или запустите вручную из psql в режиме автокоммита: VACUUM walrus_jr_vacuum_tx.orders; после чего проверьте pg_stat_get_dead_tuples и верните штатный autovacuum через ALTER TABLE ... RESET (autovacuum_enabled). Для срочного возврата места на большой таблице можно использовать VACUUM (FULL) или pg_repack вне транзакции.
+
+  Как не допустить. В миграциях не смешивайте транзакционные DDL и команды, требующие автокоммита (VACUUM, CREATE INDEX CONCURRENTLY, REINDEX CONCURRENTLY). Настройте раннер на отдельный non-transactional шаг и проверяйте в тестах, что после миграции мёртвые версии действительно очищаются.
+
+  Полезные команды.
+  SELECT * FROM walrus_jr_vacuum_tx.migration_log ORDER BY id; — покажет сохранённую ошибку VACUUM cannot run inside a transaction block.
+  SELECT pg_stat_get_dead_tuples('walrus_jr_vacuum_tx.orders'::regclass) AS dead_tuples; — покажет ненулевое число мёртвых версий до очистки.
+  VACUUM walrus_jr_vacuum_tx.orders; — выполнит очистку вне транзакции; запускайте из psql без BEGIN.
+  ALTER TABLE walrus_jr_vacuum_tx.orders RESET (autovacuum_enabled); — вернёт автоматическую очистку таблицы после ремонта.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_vacuum_tx;
+      COMMENT ON SCHEMA walrus_jr_vacuum_tx IS 'walrus:vacuum-fails-inside-migration-transaction';
+      CREATE TABLE walrus_jr_vacuum_tx.orders (id integer PRIMARY KEY, payload text NOT NULL) WITH (autovacuum_enabled = false);
+      INSERT INTO walrus_jr_vacuum_tx.orders SELECT g, repeat('x', 100) FROM generate_series(1, 2000) AS g;
+      UPDATE walrus_jr_vacuum_tx.orders SET payload = repeat('y', 100);
+      CREATE TABLE walrus_jr_vacuum_tx.migration_log (id serial PRIMARY KEY, error text NOT NULL);
+      BEGIN
+        EXECUTE 'VACUUM walrus_jr_vacuum_tx.orders';
+      EXCEPTION WHEN OTHERS THEN
+        INSERT INTO walrus_jr_vacuum_tx.migration_log(error) VALUES (SQLERRM);
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN pg_stat_get_dead_tuples('walrus_jr_vacuum_tx.orders'::regclass) > 0 THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите migration_log и pg_stat_user_tables по walrus_jr_vacuum_tx.orders."
+- "VACUUM нельзя запускать внутри транзакции. Вынесите его из блока миграции и выполните в автокоммите."
+- "Проверочный ремонт: выполните VACUUM walrus_jr_vacuum_tx.orders вне BEGIN/COMMIT и проверьте pg_stat_get_dead_tuples."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_vacuum_tx'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:vacuum-fails-inside-migration-transaction') THEN
+        DROP TABLE IF EXISTS walrus_jr_vacuum_tx.migration_log;
+        DROP TABLE IF EXISTS walrus_jr_vacuum_tx.orders;
+        DROP SCHEMA walrus_jr_vacuum_tx;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,99 @@
+# Walrus :: middle OPS, serializable на уровне роли
+
+id: 176
+grade: middle
+category: ops-incident
+title: parallel-update-hits-serialization-error
+description: "При обновлении счёта id=1 в walrus_mid_isolation.accounts под ролью walrus_mid_serial_app во время параллельной транзакции к той же строке приложение получает could not serialize access due to concurrent update (SQLSTATE 40001), хотя код приложения не запрашивает serializable и ожидает обычное поведение read committed."
+solution: |
+  Почему возникает. Для роли walrus_mid_serial_app задана настройка уровня роли default_transaction_isolation = 'serializable'. Она применяется к каждой новой сессии роли и превращает обычные UPDATE в serializable-транзакции. Когда вторая транзакция ждёт блокировку строки, изменённую первой, после коммита первой PostgreSQL не перечитывает строку, а завершает вторую ошибкой could not serialize access due to concurrent update (SQLSTATE 40001). Приложение не просило serializable и не обрабатывает 40001 повтором, поэтому операция падает.
+
+  Как исправить. Проверьте настройки роли и фактическое значение в новом подключении: SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_mid_serial_app'; и SHOW default_transaction_isolation; под ролью. Сбросьте переопределение: ALTER ROLE walrus_mid_serial_app RESET default_transaction_isolation;. После этого откройте новые соединения роли (старые могли сохранить serializable) и повторите параллельные UPDATE той же строки — вторая транзакция должна дождаться первой и завершиться успешно, без 40001.
+
+  Как не допустить. Не задавайте изоляцию по умолчанию для прикладных ролей без явной необходимости: это неявно меняет поведение всего приложения и ломает код, рассчитанный на read committed. Если serializable действительно нужна, включайте её осознанно, документируйте и добавляйте обработку ошибок 40001 с повтором транзакции. Аудит pg_roles.rolconfig и pg_db_role_setting помогает ловить такие переопределения до инцидента.
+
+  Полезные команды.
+  SELECT rolname, rolconfig FROM pg_roles WHERE rolname = 'walrus_mid_serial_app'; — покажет переопределение default_transaction_isolation.
+  PGPASSWORD=walrus psql -h 127.0.0.1 -U walrus_mid_serial_app -d postgres -c 'SHOW default_transaction_isolation;' — покажет serializable в новом соединении роли.
+  ALTER ROLE walrus_mid_serial_app RESET default_transaction_isolation; — вернёт наследование значения по умолчанию.
+  SELECT application_name, state, wait_event_type, wait_event FROM pg_stat_activity WHERE usename = 'walrus_mid_serial_app'; — покажет ожидание блокировки параллельной транзакцией.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_serial_app';
+    DROP SCHEMA IF EXISTS walrus_mid_isolation CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_serial_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_serial_app';
+        EXECUTE 'DROP ROLE walrus_mid_serial_app';
+      END IF;
+    END
+    $do$;
+    CREATE ROLE walrus_mid_serial_app LOGIN PASSWORD 'walrus';
+    ALTER ROLE walrus_mid_serial_app SET default_transaction_isolation = 'serializable';
+    CREATE SCHEMA walrus_mid_isolation;
+    COMMENT ON SCHEMA walrus_mid_isolation IS 'walrus:parallel-update-hits-serialization-error';
+    CREATE TABLE walrus_mid_isolation.accounts (
+      id integer PRIMARY KEY,
+      balance integer NOT NULL
+    );
+    INSERT INTO walrus_mid_isolation.accounts VALUES (1, 100), (2, 250);
+    GRANT USAGE ON SCHEMA walrus_mid_isolation TO walrus_mid_serial_app;
+    GRANT SELECT, UPDATE ON walrus_mid_isolation.accounts TO walrus_mid_serial_app;
+    SQL
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    exists=$(su postgres -c "psql -X -At -d postgres -c \"SELECT count(*) FROM pg_roles WHERE rolname = 'walrus_mid_serial_app'\"" 2>/dev/null || true)
+    if [ "$exists" != "1" ]; then
+      echo false
+      exit 0
+    fi
+    PGPASSWORD=walrus psql -X -q -w -h 127.0.0.1 -U walrus_mid_serial_app -d postgres \
+      -c 'BEGIN; UPDATE walrus_mid_isolation.accounts SET balance = balance WHERE id = 1; SELECT pg_sleep(1.5); COMMIT;' \
+      >/dev/null 2>&1 &
+    holder=$!
+    sleep 0.4
+    set +e
+    out=$(PGOPTIONS='-c statement_timeout=5000' PGPASSWORD=walrus psql -X -At -w -h 127.0.0.1 \
+      -U walrus_mid_serial_app -d postgres \
+      -c 'BEGIN; UPDATE walrus_mid_isolation.accounts SET balance = balance WHERE id = 1; COMMIT;' 2>&1)
+    rc=$?
+    wait "$holder" 2>/dev/null || true
+    set -e
+    if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'could not serialize access due to concurrent update'; then
+      echo true
+    else
+      echo false
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Воспроизведите два параллельных UPDATE одной строки счёта под ролью walrus_mid_serial_app и посмотрите SQLSTATE ошибки; проверьте настройки роли в pg_roles.rolconfig и SHOW default_transaction_isolation в новом подключении."
+- "Роль принудительно работает в serializable, поэтому PostgreSQL не перечитывает строку после ожидания блокировки и возвращает 40001."
+- "Проверочный ремонт: ALTER ROLE walrus_mid_serial_app RESET default_transaction_isolation; затем переподключитесь под ролью и повторите параллельные UPDATE — они должны пройти без ошибки сериализации."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_serial_app';
+    DROP SCHEMA IF EXISTS walrus_mid_isolation CASCADE;
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_serial_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_serial_app';
+        EXECUTE 'DROP ROLE walrus_mid_serial_app';
+      END IF;
+    END
+    $do$;
+    SQL

@@ -1,0 +1,53 @@
+# Walrus :: junior OPS, DROP DATABASE при активной сессии
+
+id: 122
+grade: junior
+category: ops-incident
+title: database-drop-blocked-by-session
+description: "Команда DROP DATABASE walrus_jr_drop_demo завершается ошибкой database is being accessed by other users, хотя к базе подключён только один давний клиент walrus_drop_demo_client; ожидалось, что базу можно удалить после завершения его сессии или принудительно."
+solution: |
+  Почему возникает. PostgreSQL не позволяет удалить базу, пока к ней подключён хотя бы один backend. Клиент walrus_drop_demo_client держит сессию в pg_sleep, поэтому DROP DATABASE без дополнительных действий отклоняется сообщением database is being accessed by other users.
+
+  Как исправить. Найдите сессии в целевой базе через pg_stat_activity и завершите их командой SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_drop_demo';. После этого повторите DROP DATABASE walrus_jr_drop_demo; в PostgreSQL 13+ можно сразу выполнить DROP DATABASE walrus_jr_drop_demo WITH (FORCE); — она сама завершит подключения. Убедитесь, что в pg_database базы больше нет.
+
+  Как не допустить. Перед удалением базы проверяйте активные подключения и приложения, которые могут переподключиться; для планового удаления сначала останавливайте приложение. В автоматизации используйте WITH (FORCE) осознанно и логируйте, какие сессии были завершены, чтобы не оборвать чужую работу.
+
+  Полезные команды.
+  SELECT pid, usename, application_name, state FROM pg_stat_activity WHERE datname = 'walrus_jr_drop_demo'; — покажет удерживающую сессию walrus_drop_demo_client.
+  SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_drop_demo'; — завершит подключения к удаляемой базе.
+  DROP DATABASE walrus_jr_drop_demo WITH (FORCE); — принудительно завершит сессии и удалит базу в PostgreSQL 13+.
+  SELECT datname FROM pg_database WHERE datname = 'walrus_jr_drop_demo'; — проверит, что база действительно удалена.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DROP DATABASE IF EXISTS walrus_jr_drop_demo WITH (FORCE);
+    CREATE DATABASE walrus_jr_drop_demo;
+    SQL
+    su postgres -c 'cat > /tmp/walrus_jr_drop_holder.sh' <<'SH'
+    #!/bin/sh
+    PGAPPNAME=walrus_drop_demo_client exec psql -X -q -d walrus_jr_drop_demo -c 'SELECT pg_sleep(900)'
+    SH
+    chmod 755 /tmp/walrus_jr_drop_holder.sh
+    su postgres -c 'setsid sh /tmp/walrus_jr_drop_holder.sh >/tmp/walrus_jr_drop_holder.log 2>&1 &'
+    sleep 1
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_database WHERE datname = 'walrus_jr_drop_demo')
+      AND EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = 'walrus_jr_drop_demo' AND application_name = 'walrus_drop_demo_client')
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Попробуйте DROP DATABASE и посмотрите pg_stat_activity по datname = 'walrus_jr_drop_demo'."
+- "Удалению мешает активная сессия клиента. Её можно завершить через pg_terminate_backend или использовать WITH (FORCE)."
+- "Проверочный ремонт: SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_drop_demo'; DROP DATABASE walrus_jr_drop_demo WITH (FORCE);"
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c "psql -X -q -d postgres -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_drop_demo'\" -c \"DROP DATABASE IF EXISTS walrus_jr_drop_demo WITH (FORCE)\""

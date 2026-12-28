@@ -1,0 +1,98 @@
+# Walrus :: middle OPS, глобальный track_activities выключен
+
+id: 173
+grade: middle
+category: ops-incident
+title: session-details-empty-while-running
+description: "Во время выполнения pg_sleep сессия приложения с application_name = 'walrus_mid_activity_probe' видна в pg_stat_activity со state = disabled, пустым query и query_start = NULL, хотя она активна; ожидалось увидеть state = active и текст запроса."
+solution: |
+  Почему возникает. В кластере через ALTER SYSTEM выключен параметр track_activities. При выключенном сборе активности PostgreSQL не обновляет для бэкендов состояние выполнения, текст текущего запроса и время его старта: в pg_stat_activity такие сессии показываются со state = disabled, query пустым, а query_start = NULL. Подключения и application_name при этом видны, поэтому сессия выглядит живой, но мониторинг и диагностика блокировок теряют её активность.
+
+  Как исправить. Проверьте действующее значение и источник: SHOW track_activities; SELECT name, setting, source FROM pg_settings WHERE name = 'track_activities';. Верните штатное значение и перечитайте конфигурацию: ALTER SYSTEM RESET track_activities; SELECT pg_reload_conf();. Дождитесь, пока SHOW track_activities вернёт on, затем откройте новую сессию под приложением или завершите старую и проверьте, что в pg_stat_activity появились state = active и текст запроса. Если параметр задан через Patroni или конфиг-менеджмент, исправьте основной источник, иначе значение может вернуться после failover.
+
+  Как не допустить. Не отключайте track_activities на рабочем кластере: без него перестают работать pg_stat_activity, pg_stat_statements-ориентированная диагностика и множество мониторингов. Храните настройки статистики в управляемой конфигурации и проверяйте их после миграций и рестартов. Настройте тест, который запускает pg_sleep под тестовой ролью и убеждается, что сессия видна как active с текстом запроса.
+
+  Полезные команды.
+  SHOW track_activities; — покажет off, если сбор активности сессий отключён.
+  SELECT pid, usename, application_name, state, query, query_start FROM pg_stat_activity WHERE application_name = 'walrus_mid_activity_probe'; — покажет disabled, пустой query и NULL в query_start.
+  ALTER SYSTEM RESET track_activities; SELECT pg_reload_conf(); — вернёт штатное значение и перечитает конфигурацию.
+  SELECT pid, state, query FROM pg_stat_activity WHERE usename = 'walrus_mid_activity_app'; — после переподключения покажет active и текст запроса.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_activity_app'
+       OR application_name = 'walrus_mid_activity_probe';
+    ALTER SYSTEM SET track_activities = off;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c 'SHOW track_activities'" 2>/dev/null || true)
+      if [ "$value" = "off" ]; then break; fi
+      sleep 1
+    done
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_activity_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_activity_app';
+        EXECUTE 'DROP ROLE walrus_mid_activity_app';
+      END IF;
+    END
+    $do$;
+    CREATE ROLE walrus_mid_activity_app LOGIN PASSWORD 'walrus';
+    SQL
+    su postgres -c 'setsid env PGPASSWORD=walrus PGAPPNAME=walrus_mid_activity_probe psql -X -q -w -h 127.0.0.1 -U walrus_mid_activity_app -d postgres -c "SELECT pg_sleep(90)" >/dev/null 2>&1 &'
+    sleep 1
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN current_setting('track_activities') = 'off'
+       AND EXISTS (
+         SELECT 1 FROM pg_stat_activity
+         WHERE usename = 'walrus_mid_activity_app'
+           AND application_name = 'walrus_mid_activity_probe'
+           AND state = 'disabled'
+           AND coalesce(query, '') = ''
+           AND query_start IS NULL
+       )
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите активную сессию приложения в pg_stat_activity: обратите внимание на state, query и query_start, и сравните с поведением после переподключения."
+- "Сервер не собирает активность сессий: параметр track_activities выключен, поэтому state = disabled, а текст запроса и query_start пусты."
+- "Проверочный ремонт: ALTER SYSTEM RESET track_activities; SELECT pg_reload_conf(); дождитесь SHOW track_activities = on и проверьте новую сессию под ролью walrus_mid_activity_app."
+resolve:
+- type: shell
+  target: primary
+  cmd: |
+    set -eu
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = 'walrus_mid_activity_app'
+       OR application_name = 'walrus_mid_activity_probe';
+    ALTER SYSTEM RESET track_activities;
+    SELECT pg_reload_conf();
+    SQL
+    for i in $(seq 1 30); do
+      value=$(su postgres -c "psql -X -At -d postgres -c 'SHOW track_activities'" 2>/dev/null || true)
+      if [ "$value" = "on" ]; then break; fi
+      sleep 1
+    done
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    DO $do$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'walrus_mid_activity_app') THEN
+        EXECUTE 'DROP OWNED BY walrus_mid_activity_app';
+        EXECUTE 'DROP ROLE walrus_mid_activity_app';
+      END IF;
+    END
+    $do$;
+    SQL

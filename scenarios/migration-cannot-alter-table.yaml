@@ -1,0 +1,85 @@
+# Walrus :: middle SQL, ALTER TABLE требует владения, а не GRANT ALL
+
+id: 130
+grade: middle
+category: sql-correctness
+title: migration-cannot-alter-table
+description: "Миграция под ролью walrus_jr_owner_migrator не добавила столбец notes в таблицу walrus_jr_owner.items: в walrus_jr_owner.migration_log записана ошибка must be owner of table items, хотя права на таблицу у роли есть; ожидалось появление столбца notes."
+solution: |
+  Почему возникает. Для ALTER TABLE PostgreSQL проверяет не табличные привилегии, а владение таблицей: команду может выполнить владелец, член его роли или суперпользователь. Роль walrus_jr_owner_migrator получила USAGE на схему и права SELECT/INSERT/UPDATE/DELETE на items, но владельцем таблицы остаётся postgres, поэтому миграция отклоняется ошибкой must be owner of table items.
+
+  Как исправить. Посмотрите ошибку в migration_log и владельца таблицы через pg_class.relowner. Если миграции должны выполняться этой ролью, передайте ей владение таблицей: ALTER TABLE walrus_jr_owner.items OWNER TO walrus_jr_owner_migrator;. Затем запустите миграцию от её имени: SET ROLE walrus_jr_owner_migrator; ALTER TABLE walrus_jr_owner.items ADD COLUMN notes text; RESET ROLE;. Убедитесь, что столбец notes появился. Альтернатива — выполнить ALTER от имени фактического владельца или суперпользователя, но тогда роль миграций не сможет менять структуру самостоятельно.
+
+  Как не допустить. Проектируйте владение объектами заранее: если миграции идут под сервисной ролью, создавайте схемы и таблицы от неё либо явно передавайте OWNER в миграциях. Не выдавайте роли суперпользователя ради обхода ошибки и регулярно проверяйте владельцев в pg_class. Тестируйте миграции под той же непривилегированной ролью, что используется в проде.
+
+  Полезные команды.
+  SELECT sqlstate, error FROM walrus_jr_owner.migration_log ORDER BY id DESC; — покажет ошибку must be owner of table items.
+  SELECT relowner::regrole AS owner FROM pg_class WHERE oid = 'walrus_jr_owner.items'::regclass; — покажет текущего владельца таблицы.
+  ALTER TABLE walrus_jr_owner.items OWNER TO walrus_jr_owner_migrator; — передаст владение таблицей роли миграций.
+  SET ROLE walrus_jr_owner_migrator; ALTER TABLE walrus_jr_owner.items ADD COLUMN notes text; RESET ROLE; — выполнит миграцию от роли и добавит столбец notes.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      msg text;
+      code text;
+    BEGIN
+      CREATE SCHEMA walrus_jr_owner;
+      COMMENT ON SCHEMA walrus_jr_owner IS 'walrus:migration-cannot-alter-table';
+      CREATE ROLE walrus_jr_owner_migrator NOLOGIN;
+      CREATE TABLE walrus_jr_owner.items (id integer PRIMARY KEY, name text NOT NULL);
+      INSERT INTO walrus_jr_owner.items VALUES (1, 'first');
+      CREATE TABLE walrus_jr_owner.migration_log (id serial PRIMARY KEY, sqlstate text NOT NULL, error text NOT NULL);
+      GRANT USAGE ON SCHEMA walrus_jr_owner TO walrus_jr_owner_migrator;
+      GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE walrus_jr_owner.items TO walrus_jr_owner_migrator;
+      SET LOCAL ROLE walrus_jr_owner_migrator;
+      BEGIN
+        ALTER TABLE walrus_jr_owner.items ADD COLUMN notes text;
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, code = RETURNED_SQLSTATE;
+      END;
+      RESET ROLE;
+      IF msg IS NOT NULL THEN
+        INSERT INTO walrus_jr_owner.migration_log(sqlstate, error) VALUES (code, msg);
+      END IF;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN EXISTS (SELECT 1 FROM walrus_jr_owner.migration_log WHERE sqlstate = '42501')
+       AND NOT EXISTS (
+         SELECT 1 FROM pg_attribute
+         WHERE attrelid = 'walrus_jr_owner.items'::regclass
+           AND attname = 'notes'
+           AND NOT attisdropped
+       )
+      THEN 1 ELSE 0
+    END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите migration_log и владельца таблицы: SELECT relowner::regrole FROM pg_class WHERE oid = 'walrus_jr_owner.items'::regclass;"
+- "GRANT ALL на таблицу не даёт права ALTER TABLE: изменение структуры доступно владельцу таблицы, члену его роли или суперпользователю."
+- "Проверочный ремонт: ALTER TABLE walrus_jr_owner.items OWNER TO walrus_jr_owner_migrator; SET ROLE walrus_jr_owner_migrator; ALTER TABLE walrus_jr_owner.items ADD COLUMN notes text; RESET ROLE;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_owner'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:migration-cannot-alter-table') THEN
+        DROP TABLE IF EXISTS walrus_jr_owner.migration_log;
+        DROP TABLE IF EXISTS walrus_jr_owner.items;
+        DROP SCHEMA walrus_jr_owner;
+        DROP ROLE IF EXISTS walrus_jr_owner_migrator;
+      END IF;
+    END;
+    $walrus$;

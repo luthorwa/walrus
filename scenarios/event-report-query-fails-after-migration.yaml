@@ -1,0 +1,71 @@
+# Walrus :: middle SQL, CREATE OR REPLACE VIEW меняет тип столбца
+
+id: 166
+grade: middle
+category: sql-correctness
+title: event-report-query-fails-after-migration
+description: "В представлении walrus_mid_events_view.payment_report платеж id=1 с amount_cents=250 отображается как amount=2, а попытка миграции заменить представление выражением с numeric падает с ошибкой cannot change data type of view column \"amount\" from integer to numeric; ожидалось значение 2.50."
+solution: |
+  Почему возникает. В исходном определении payment_report используется целочисленное деление amount_cents / 100, поэтому 250 превращается в 2. Миграция пытается выполнить CREATE OR REPLACE VIEW с выражением amount_cents::numeric / 100, меняя тип столбца amount с integer на numeric, но PostgreSQL не разрешает CREATE OR REPLACE менять типы столбцов существующего представления, поэтому миграция отклоняется.
+
+  Как исправить. Посмотрите определение представления и типы его столбцов в information_schema.columns. Чтобы изменить тип, удалите представление и создайте его заново: DROP VIEW walrus_mid_events_view.payment_report; CREATE VIEW walrus_mid_events_view.payment_report AS SELECT id, amount_cents::numeric / 100 AS amount FROM walrus_mid_events_view.payments;. Если от представления зависят другие объекты, предварительно пересоздайте и их. После этого SELECT amount FROM payment_report для id=1 должен вернуть numeric 2.50.
+
+  Как не допустить. Проектируйте типы столбцов представлений заранее и используйте numeric для денежных величин, чтобы не менять тип через миграцию. В миграционном процессе проверяйте зависимые представления и порядок DROP/CREATE. Не используйте CREATE OR REPLACE VIEW для изменения типов: он подходит только для совместимых определений, а изменения типов требуют пересоздания.
+
+  Полезные команды.
+  SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'walrus_mid_events_view' AND table_name = 'payment_report' ORDER BY ordinal_position; — покажет текущий тип amount integer.
+  SELECT id, amount FROM walrus_mid_events_view.payment_report; — покажет сумму 2 вместо 2.50.
+  DROP VIEW walrus_mid_events_view.payment_report; — удалит старое представление перед сменой типа.
+  CREATE VIEW walrus_mid_events_view.payment_report AS SELECT id, amount_cents::numeric / 100 AS amount FROM walrus_mid_events_view.payments; — создаст представление с корректным numeric и суммой 2.50.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_events_view CASCADE;
+      CREATE SCHEMA walrus_mid_events_view;
+      COMMENT ON SCHEMA walrus_mid_events_view IS 'walrus:event-report-query-fails-after-migration';
+      CREATE TABLE walrus_mid_events_view.payments (
+        id integer PRIMARY KEY,
+        amount_cents integer NOT NULL
+      );
+      INSERT INTO walrus_mid_events_view.payments VALUES (1, 250);
+      CREATE VIEW walrus_mid_events_view.payment_report AS
+        SELECT id, amount_cents / 100 AS amount FROM walrus_mid_events_view.payments;
+      BEGIN
+        CREATE OR REPLACE VIEW walrus_mid_events_view.payment_report AS
+          SELECT id, amount_cents::numeric / 100 AS amount FROM walrus_mid_events_view.payments;
+      EXCEPTION WHEN OTHERS THEN
+        NULL;
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_events_view.payment_report') IS NULL THEN 0
+      WHEN (SELECT amount FROM walrus_mid_events_view.payment_report WHERE id = 1) = 2 THEN 1
+      ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение payment_report и типы столбцов представления, а также ошибку замены представления."
+- "CREATE OR REPLACE VIEW не может изменить тип столбца amount с integer на numeric; представление нужно удалить и создать заново."
+- "Проверочный ремонт: DROP VIEW payment_report; CREATE VIEW payment_report AS SELECT id, amount_cents::numeric / 100 AS amount FROM payments;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_events_view'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:event-report-query-fails-after-migration') THEN
+        DROP SCHEMA walrus_mid_events_view CASCADE;
+      END IF;
+    END;
+    $walrus$;

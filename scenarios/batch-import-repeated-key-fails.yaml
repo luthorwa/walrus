@@ -1,0 +1,91 @@
+# Walrus :: middle SQL, пакетная загрузка с повторяющимся ключом
+
+id: 143
+grade: middle
+category: sql-correctness
+title: batch-import-repeated-key-fails
+description: "Импорт пачки обновлений из walrus_mid_upsert.incoming_prices в таблицу prices завершается ошибкой ON CONFLICT DO UPDATE command cannot affect row a second time, хотя в пачке две строки SKU-1 с ревизиями 2 и 3; ожидалось обновление цены до последней ревизии."
+solution: |
+  Почему возникает. Команда INSERT ... ON CONFLICT (sku) DO UPDATE пытается вставить обе строки пачки, а затем для каждой применить обновление к уже существующей строке SKU-1. PostgreSQL не разрешает одной команде изменять одну и ту же целевую строку дважды, поэтому вся вставка откатывается с ошибкой 21000, и в prices остаётся ревизия 1. Ошибка возникает не из-за уникального индекса, а из-за двух конфликтующих входных строк для одного ключа.
+
+  Как исправить. Сначала убедитесь, что в incoming_prices есть несколько строк с одним sku, а в prices осталась старая ревизия. Перед ON CONFLICT сведите пачку к одной строке на ключ, оставив максимальную ревизию: INSERT INTO walrus_mid_upsert.prices (sku, price, revision) SELECT DISTINCT ON (sku) sku, price, revision FROM walrus_mid_upsert.incoming_prices ORDER BY sku, revision DESC ON CONFLICT (sku) DO UPDATE SET price = EXCLUDED.price, revision = EXCLUDED.revision;. После выполнения проверьте, что у SKU-1 цена 130 и ревизия 3. Если источник нельзя дедуплицировать одним запросом, загружайте строки по одной или в несколько команд.
+
+  Как не допустить. Проверяйте входную пачку на дубли ключей до upsert и фиксируйте правило выбора победителя (обычно максимальная ревизия или время изменения). Описывайте дедупликацию в ETL-запросе явно через DISTINCT ON или оконную функцию row_number() и покрывайте её тестом с двумя записями одного ключа. При использовании COPY сначала загружайте данные во временную или staging-таблицу, а затем применяйте один агрегированный MERGE/INSERT ... ON CONFLICT.
+
+  Полезные команды.
+  SELECT sku, price, revision FROM walrus_mid_upsert.incoming_prices ORDER BY sku, revision; — покажет две входные строки для одного ключа SKU-1.
+  SELECT sku, price, revision FROM walrus_mid_upsert.prices; — покажет, что после ошибки осталась только исходная ревизия 1.
+  SELECT * FROM walrus_mid_upsert.import_log ORDER BY id DESC; — покажет сохранённый SQLSTATE и текст ошибки импорта.
+  INSERT INTO walrus_mid_upsert.prices (sku, price, revision) SELECT DISTINCT ON (sku) sku, price, revision FROM walrus_mid_upsert.incoming_prices ORDER BY sku, revision DESC ON CONFLICT (sku) DO UPDATE SET price = EXCLUDED.price, revision = EXCLUDED.revision; — дедуплицирует пачку и обновляет цену до последней ревизии.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    DECLARE
+      msg text;
+      code text;
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_upsert CASCADE;
+      CREATE SCHEMA walrus_mid_upsert;
+      COMMENT ON SCHEMA walrus_mid_upsert IS 'walrus:batch-import-repeated-key-fails';
+      CREATE TABLE walrus_mid_upsert.prices (
+        sku text PRIMARY KEY,
+        price integer NOT NULL,
+        revision integer NOT NULL
+      );
+      INSERT INTO walrus_mid_upsert.prices VALUES ('SKU-1', 100, 1);
+      CREATE TABLE walrus_mid_upsert.incoming_prices (
+        sku text NOT NULL,
+        price integer NOT NULL,
+        revision integer NOT NULL
+      );
+      INSERT INTO walrus_mid_upsert.incoming_prices VALUES
+        ('SKU-1', 120, 2),
+        ('SKU-1', 130, 3);
+      CREATE TABLE walrus_mid_upsert.import_log (
+        id serial PRIMARY KEY,
+        sqlstate text NOT NULL,
+        message text NOT NULL
+      );
+      BEGIN
+        INSERT INTO walrus_mid_upsert.prices (sku, price, revision)
+        SELECT sku, price, revision FROM walrus_mid_upsert.incoming_prices
+        ON CONFLICT (sku) DO UPDATE
+          SET price = EXCLUDED.price,
+              revision = EXCLUDED.revision;
+      EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS msg = MESSAGE_TEXT, code = RETURNED_SQLSTATE;
+        INSERT INTO walrus_mid_upsert.import_log(sqlstate, message) VALUES (code, msg);
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_upsert.prices') IS NULL THEN 0
+      WHEN (SELECT revision FROM walrus_mid_upsert.prices WHERE sku = 'SKU-1')
+           < (SELECT max(revision) FROM walrus_mid_upsert.incoming_prices WHERE sku = 'SKU-1')
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Сравните содержимое walrus_mid_upsert.incoming_prices и walrus_mid_upsert.prices, а также посмотрите ошибку в import_log."
+- "В пачке две строки с одним sku: одна команда INSERT ... ON CONFLICT DO UPDATE не может дважды изменить одну целевую строку."
+- "Проверочный ремонт: дедуплицируйте входную выборку через DISTINCT ON (sku) ... ORDER BY sku, revision DESC и выполните INSERT ... ON CONFLICT (sku) DO UPDATE."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_upsert'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:batch-import-repeated-key-fails') THEN
+        DROP SCHEMA walrus_mid_upsert CASCADE;
+      END IF;
+    END;
+    $walrus$;

@@ -1,0 +1,68 @@
+# Walrus :: junior SQL, одна плохая строка откатывает весь многострочный INSERT
+
+id: 120
+grade: junior
+category: sql-correctness
+title: one-bad-row-rolls-back-entire-import
+description: "Импорт четырёх строк из walrus_jr_import_atomic.staging в target завершился ошибкой duplicate key на строке id=2 и не добавил ни одной строки, хотя три уникальные строки валидны; в import_log записана ошибка."
+solution: |
+  Почему возникает. Импорт выполнен одним INSERT ... SELECT из всего staging. SQL-оператор атомарен: при нарушении первичного ключа на одной строке PostgreSQL откатывает весь оператор целиком, поэтому валидные строки 1 и 3 тоже не попадают в target. Ошибка при этом корректно сохраняется в журнале.
+
+  Как исправить. Для повторяющихся ключей используйте INSERT INTO target SELECT id, name FROM staging ON CONFLICT (id) DO NOTHING (или DO UPDATE по правилу слияния). Если конфликт не по ключу, предварительно отфильтруйте некорректные строки или обрабатывайте их в цикле через отдельные транзакции/savepoint с записью в журнал. После исправления в target должно оказаться три строки с id 1, 2 и 3.
+
+  Как не допустить. Спроектируйте импорт под контракт «всё или ничего» либо «построчно»: для второго используйте staging-таблицу, валидацию и ON CONFLICT/очередь ошибок. Добавьте тест с дубликатом в пакете и проверяйте, что ожидаемое число валидных строк достигло target.
+
+  Полезные команды.
+  SELECT * FROM walrus_jr_import_atomic.staging ORDER BY ctid; — покажет четыре исходные строки, включая повтор id=2.
+  SELECT * FROM walrus_jr_import_atomic.import_log; — покажет ошибку duplicate key от неудачного импорта.
+  INSERT INTO walrus_jr_import_atomic.target(id, name) SELECT id, name FROM walrus_jr_import_atomic.staging ON CONFLICT (id) DO NOTHING; — загрузит три валидные строки, пропустив повтор.
+  SELECT count(*) FROM walrus_jr_import_atomic.target; — после исправления должно вернуть 3.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_import_atomic;
+      COMMENT ON SCHEMA walrus_jr_import_atomic IS 'walrus:one-bad-row-rolls-back-entire-import';
+      CREATE TABLE walrus_jr_import_atomic.staging (id integer NOT NULL, name text NOT NULL);
+      CREATE TABLE walrus_jr_import_atomic.target (id integer PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE walrus_jr_import_atomic.import_log (id serial PRIMARY KEY, error text NOT NULL);
+      INSERT INTO walrus_jr_import_atomic.staging VALUES (1, 'one'), (2, 'two'), (3, 'three'), (2, 'duplicate');
+      BEGIN
+        INSERT INTO walrus_jr_import_atomic.target(id, name)
+        SELECT id, name FROM walrus_jr_import_atomic.staging;
+      EXCEPTION WHEN unique_violation THEN
+        INSERT INTO walrus_jr_import_atomic.import_log(error) VALUES (SQLERRM);
+      END;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT count(*) FROM walrus_jr_import_atomic.target) = 0
+      AND EXISTS (SELECT 1 FROM walrus_jr_import_atomic.import_log) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите staging, target и import_log: сколько строк должно было попасть и что попало."
+- "Один INSERT ... SELECT откатывает весь оператор при ошибке на одной строке. Для дублей нужен ON CONFLICT DO NOTHING или построчная обработка."
+- "Проверочный ремонт: INSERT INTO walrus_jr_import_atomic.target(id, name) SELECT id, name FROM walrus_jr_import_atomic.staging ON CONFLICT (id) DO NOTHING;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_import_atomic'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:one-bad-row-rolls-back-entire-import') THEN
+        DROP TABLE IF EXISTS walrus_jr_import_atomic.import_log;
+        DROP TABLE IF EXISTS walrus_jr_import_atomic.target;
+        DROP TABLE IF EXISTS walrus_jr_import_atomic.staging;
+        DROP SCHEMA walrus_jr_import_atomic;
+      END IF;
+    END;
+    $walrus$;

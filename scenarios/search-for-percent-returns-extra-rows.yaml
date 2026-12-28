@@ -1,0 +1,65 @@
+# Walrus :: junior SQL, символы % и _ из пользовательского ввода в LIKE
+
+id: 111
+grade: junior
+category: sql-correctness
+title: search-for-percent-returns-extra-rows
+description: "Поиск по строке 100% в представлении walrus_jr_like_input.search_percent возвращает три документа (id=1,2,3), включая «Скидка 100 рублей» и «Скидка 1000 рублей», хотя ожидался только документ с буквальным 100% — id=1."
+solution: |
+  Почему возникает. Пользовательская строка подставляется в шаблон LIKE без экранирования. Символ % в значении 100% становится шаблонным «любая последовательность», поэтому условие LIKE '%100%%' находит любые заголовки, где встречается 100, включая «100 рублей» и «1000 рублей». Аналогично символ _ из ввода совпадает с любым одним знаком.
+
+  Как исправить. Экранируйте в пользовательском вводе обратную косую, % и _ перед подстановкой в шаблон и задайте ESCAPE '\', либо используйте position('100%' in title) > 0 / strpos для буквального поиска. После исправления search_percent должен возвращать только id=1, а поиск с _ не должен матчить произвольный символ.
+
+  Как не допустить. Не склеивайте шаблон LIKE из сырого пользовательского ввода; держите одну функцию escape_like(value) для приложения или SQL и передавайте ESCAPE явно. Добавьте тесты на значения с %, _ и обратной косой, а для полнотекстового поиска используйте FTS или pg_trgm.
+
+  Полезные команды.
+  SELECT id, title FROM walrus_jr_like_input.search_percent ORDER BY id; — покажет лишние документы 2 и 3.
+  SELECT pg_get_viewdef('walrus_jr_like_input.search_percent'::regclass, true); — покажет LIKE с неэкранированным шаблоном.
+  SELECT id, title FROM walrus_jr_like_input.docs WHERE title LIKE '%100\%%' ESCAPE '\'; — вернёт только документ id=1.
+  SELECT id, title FROM walrus_jr_like_input.docs WHERE strpos(title, '100%') > 0; — ещё один способ буквального поиска без шаблонных символов.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_like_input;
+      COMMENT ON SCHEMA walrus_jr_like_input IS 'walrus:search-for-percent-returns-extra-rows';
+      CREATE TABLE walrus_jr_like_input.docs (id integer PRIMARY KEY, title text NOT NULL);
+      INSERT INTO walrus_jr_like_input.docs VALUES
+        (1, 'Скидка 100% на всё'),
+        (2, 'Скидка 100 рублей'),
+        (3, 'Скидка 1000 рублей');
+      CREATE VIEW walrus_jr_like_input.search_percent AS
+        SELECT id, title FROM walrus_jr_like_input.docs WHERE title LIKE '%' || '100%' || '%';
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN (SELECT array_agg(id ORDER BY id) FROM walrus_jr_like_input.search_percent)
+      IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM walrus_jr_like_input.docs WHERE strpos(title, '100%') > 0)
+      THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Сравните, какие документы реально содержат подстроку 100%, и что вернул LIKE."
+- "Символы % и _ в шаблоне LIKE имеют специальный смысл. Экранируйте их и задайте ESCAPE или используйте position/strpos."
+- "Проверочный ремонт: CREATE OR REPLACE VIEW walrus_jr_like_input.search_percent AS SELECT id, title FROM walrus_jr_like_input.docs WHERE title LIKE '%100\\%%' ESCAPE '\\';"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_like_input'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:search-for-percent-returns-extra-rows') THEN
+        DROP VIEW IF EXISTS walrus_jr_like_input.search_percent;
+        DROP TABLE IF EXISTS walrus_jr_like_input.docs;
+        DROP SCHEMA walrus_jr_like_input;
+      END IF;
+    END;
+    $walrus$;

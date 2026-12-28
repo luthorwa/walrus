@@ -1,0 +1,80 @@
+# Walrus :: middle OPS, пайплайн скрывает ошибку pg_dump и создаёт пустой архив
+
+id: 137
+grade: middle
+category: ops-incident
+title: backup-file-empty-after-pipeline
+description: "Скрипт /var/lib/postgresql/walrus_jr_backup/backup.sh завершился с кодом 0 и записал ok в last_status, но созданный dump.sql.gz после распаковки пуст — в нём нет таблицы walrus_jr_backup.orders; ожидалась пригодная резервная копия."
+solution: |
+  Почему возникает. В скрипте запущен конвейер pg_dump ... | gzip > dump.sql.gz, но не включён pipefail. pg_dump обращается к несуществующей базе walrus_jr_backup_missing, пишет ошибку в stderr и завершается с ненулевым кодом, однако статус всего конвейера определяется последней командой gzip, которая успешно сжимает пустой поток и возвращает 0. Поэтому set -e не срабатывает, скрипт сообщает ok, а gzip создаёт валидный по заголовку, но пустой внутри файл.
+
+  Как исправить. Посмотрите run.log и содержимое архива через gzip -cd dump.sql.gz | head; убедитесь, что в дампе нет таблицы. Исправьте backup.sh: укажите существующую базу walrus_jr_backup_db и добавьте в начало set -euo pipefail, чтобы ошибка любого этапа конвейера останавливала скрипт. Запустите скрипт заново и проверьте, что в распакованном дампе есть CREATE TABLE walrus_jr_backup.orders, а gzip -t проходит. В идеале пишите архив во временный файл и переименовывайте только после успешной проверки.
+
+  Как не допустить. В скриптах резервного копирования всегда используйте set -euo pipefail или явно проверяйте PIPESTATUS[0] у pg_dump, а также контролируйте свободное место. Проверяйте не только наличие файла, но и его содержимое и восстановимость: периодически делайте тестовый restore в отдельную базу. Мониторьте последний успешный проверенный бэкап и размер дампа, а ошибки пайплайна отправляйте в алертинг.
+
+  Полезные команды.
+  gzip -cd /var/lib/postgresql/walrus_jr_backup/dump.sql.gz | head; — покажет, что архив пуст.
+  bash -x /var/lib/postgresql/walrus_jr_backup/backup.sh; — покажет, на каком шаге pg_dump завершается ошибкой.
+  set -euo pipefail; pg_dump -d walrus_jr_backup_db | gzip > /var/lib/postgresql/walrus_jr_backup/dump.sql.gz; — снимет корректный дамп с контролем кодов возврата всех команд конвейера.
+  gzip -cd /var/lib/postgresql/walrus_jr_backup/dump.sql.gz | grep -c 'CREATE TABLE walrus_jr_backup.orders'; — проверит наличие нужной таблицы в дампе.
+inject:
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres -v ON_ERROR_STOP=1' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_backup_db';
+    DROP DATABASE IF EXISTS walrus_jr_backup_db WITH (FORCE);
+    CREATE DATABASE walrus_jr_backup_db;
+    SQL
+    su postgres -c 'psql -X -q -d walrus_jr_backup_db -v ON_ERROR_STOP=1' <<'SQL'
+    CREATE SCHEMA walrus_jr_backup;
+    CREATE TABLE walrus_jr_backup.orders (id integer PRIMARY KEY, customer text NOT NULL);
+    INSERT INTO walrus_jr_backup.orders VALUES (1, 'Ann'), (2, 'Bob');
+    SQL
+    su postgres -c 'mkdir -p /var/lib/postgresql/walrus_jr_backup'
+    su postgres -c 'cat > /var/lib/postgresql/walrus_jr_backup/backup.sh' <<'SH'
+    #!/bin/bash
+    set -e
+    cd /var/lib/postgresql/walrus_jr_backup
+    pg_dump -d walrus_jr_backup_missing | gzip > dump.sql.gz
+    echo "ok $(date -u +%Y-%m-%dT%H:%M:%SZ)" > last_status
+    SH
+    su postgres -c 'chmod 755 /var/lib/postgresql/walrus_jr_backup/backup.sh; /var/lib/postgresql/walrus_jr_backup/backup.sh > /var/lib/postgresql/walrus_jr_backup/run.log 2>&1 || true'
+detect:
+- type: shell
+  target: primary
+  cmd: |
+    file=/var/lib/postgresql/walrus_jr_backup/dump.sql.gz
+    if [ -s "$file" ] && gzip -cd "$file" 2>/dev/null | grep -q 'CREATE TABLE walrus_jr_backup.orders'; then
+      echo false
+    else
+      echo true
+    fi
+    exit 0
+  expect: "true"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Проверьте, что реально лежит в архиве: gzip -cd /var/lib/postgresql/walrus_jr_backup/dump.sql.gz | head, а также contents run.log и last_status."
+- "pg_dump в конвейере завершился ошибкой из-за несуществующей базы, но без pipefail код конвейера берётся от gzip и равен 0; в архив попал пустой поток."
+- "Проверочный ремонт: укажите в backup.sh базу walrus_jr_backup_db и добавьте set -euo pipefail, затем перезапустите скрипт и убедитесь, что в дампе есть CREATE TABLE walrus_jr_backup.orders."
+resolve:
+- type: shell
+  target: walrus-pg1
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_backup
+- type: shell
+  target: walrus-pg2
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_backup
+- type: shell
+  target: walrus-pg3
+  cmd: |
+    rm -rf /var/lib/postgresql/walrus_jr_backup
+- type: shell
+  target: primary
+  cmd: |
+    su postgres -c 'psql -X -q -d postgres' <<'SQL'
+    SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'walrus_jr_backup_db';
+    DROP DATABASE IF EXISTS walrus_jr_backup_db WITH (FORCE);
+    SQL

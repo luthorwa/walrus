@@ -1,0 +1,73 @@
+# Walrus :: middle SQL, english-конфигурация FTS для русского текста
+
+id: 168
+grade: middle
+category: sql-correctness
+title: russian-search-finds-no-articles
+description: "Функция walrus_mid_articles_ru.search_articles('доставка') возвращает 0 строк, хотя в статье id=1 есть словоформы «доставки» в заголовке и тексте; ожидалось, что статья будет найдена."
+solution: |
+  Почему возникает. Функция поиска строит и документ, и запрос с конфигурацией english: to_tsvector('english', ...) и plainto_tsquery('english', ...). Английский стеммер не обрабатывает русские окончания, поэтому слова «доставка» в запросе и «доставки» в документе превращаются в разные лексемы и не совпадают. В результате полнотекстовый поиск по русскому тексту ничего не находит.
+
+  Как исправить. Проверьте конфигурацию в определении search_articles и сравните лексемы через ts_debug или to_tsvector для обеих словоформ. Пересоздайте функцию с конфигурацией russian и в документе, и в запросе: to_tsvector('russian', title || ' ' || body) @@ plainto_tsquery('russian', q). После этого вызов search_articles('доставка') должен вернуть статью id=1. Если для поиска уже создан выраженный GIN-индекс с english, пересоздайте и его с russian, иначе индекс не будет использоваться новым запросом.
+
+  Как не допустить. Выбирайте конфигурацию FTS по языку данных и используйте одну и ту же конфигурацию для индекса, документа и запроса. Проверяйте поиск на реальных словоформах языка, а не только на точном совпадении. Если в таблице несколько языков, храните язык столбцом и используйте соответствующую конфигурацию или отдельные индексы.
+
+  Полезные команды.
+  SELECT to_tsvector('english', 'Условия доставки'), plainto_tsquery('english', 'доставка'); — покажет несовпадение лексем для english.
+  SELECT to_tsvector('russian', 'Условия доставки'), plainto_tsquery('russian', 'доставка'); — покажет общую лексему для russian.
+  SELECT * FROM walrus_mid_articles_ru.search_articles('доставка'); — вернёт 0 строк до исправления.
+  CREATE OR REPLACE FUNCTION walrus_mid_articles_ru.search_articles(q text) RETURNS TABLE(id integer, title text) LANGUAGE sql AS $f$ SELECT id, title FROM walrus_mid_articles_ru.articles WHERE to_tsvector('russian', title || ' ' || body) @@ plainto_tsquery('russian', q); $f$; — переключит поиск на русскую морфологию.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      DROP SCHEMA IF EXISTS walrus_mid_articles_ru CASCADE;
+      CREATE SCHEMA walrus_mid_articles_ru;
+      COMMENT ON SCHEMA walrus_mid_articles_ru IS 'walrus:russian-search-finds-no-articles';
+      CREATE TABLE walrus_mid_articles_ru.articles (
+        id integer PRIMARY KEY,
+        title text NOT NULL,
+        body text NOT NULL
+      );
+      INSERT INTO walrus_mid_articles_ru.articles VALUES
+        (1, 'Условия доставки', 'Сроки доставки заказов по городу и правила доставки');
+      CREATE FUNCTION walrus_mid_articles_ru.search_articles(q text)
+      RETURNS TABLE(id integer, title text)
+      LANGUAGE sql AS $fn$
+        SELECT id, title
+        FROM walrus_mid_articles_ru.articles
+        WHERE to_tsvector('english', title || ' ' || body) @@ plainto_tsquery('english', q);
+      $fn$;
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE
+      WHEN to_regclass('walrus_mid_articles_ru.articles') IS NULL THEN 0
+      WHEN NOT EXISTS (
+        SELECT 1 FROM walrus_mid_articles_ru.search_articles('доставка') WHERE id = 1
+      ) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "30s"
+hints:
+- "Посмотрите определение search_articles и сравните to_tsvector/plainto_tsquery с разными конфигурациями FTS через ts_debug."
+- "Конфигурация english не стеммит русские окончания, поэтому «доставка» и «доставки» дают разные лексемы."
+- "Проверочный ремонт: пересоздайте функцию с конфигурацией russian и в to_tsvector, и в plainto_tsquery; при наличии индекса пересоздайте его."
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_mid_articles_ru'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:russian-search-finds-no-articles') THEN
+        DROP SCHEMA walrus_mid_articles_ru CASCADE;
+      END IF;
+    END;
+    $walrus$;

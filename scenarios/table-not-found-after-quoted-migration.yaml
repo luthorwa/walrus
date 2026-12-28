@@ -1,0 +1,64 @@
+# Walrus :: junior SQL, регистр в quoted-идентификаторах
+
+id: 112
+grade: junior
+category: sql-correctness
+title: table-not-found-after-quoted-migration
+description: "Запрос приложения SELECT * FROM walrus_jr_quoted.Orders падает с ошибкой relation \"walrus_jr_quoted.orders\" does not exist, хотя миграция создала таблицу заказов и в ней есть строка id=1."
+solution: |
+  Почему возникает. В миграции таблица создана как "Orders" в двойных кавычках, поэтому PostgreSQL сохранил имя в смешанном регистре. В обычном SQL без кавычек идентификатор Orders сворачивается к нижнему регистру и ищется как orders; такой таблицы нет, отсюда ошибка relation does not exist.
+
+  Как исправить. Посмотрите реальные имена в pg_class для схемы walrus_jr_quoted и убедитесь, что там лежит "Orders", а не orders. Либо обращайтесь к таблице с теми же кавычками: SELECT * FROM walrus_jr_quoted."Orders", либо переименуйте её в нижний регистр командой ALTER TABLE walrus_jr_quoted."Orders" RENAME TO orders; приложение можно не менять.
+
+  Как не допустить. В PostgreSQL не используйте смешанный регистр и зарезервированные слова в именах таблиц и столбцов; пишите миграции в snake_case без кавычек. Проверяйте имена в тестах миграций и в code review, чтобы запросы приложения и DDL использовали одинаковое написание.
+
+  Полезные команды.
+  SELECT relname FROM pg_class WHERE relnamespace = 'walrus_jr_quoted'::regnamespace AND relkind = 'r'; — покажет таблицу с именем Orders в смешанном регистре.
+  SELECT * FROM walrus_jr_quoted."Orders"; — прочитает строки при явном quoting.
+  SELECT * FROM walrus_jr_quoted.Orders; — воспроизведёт ошибку relation does not exist.
+  ALTER TABLE walrus_jr_quoted."Orders" RENAME TO orders; — приведёт имя к нижнему регистру, после чего заработает запрос приложения.
+inject:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      CREATE SCHEMA walrus_jr_quoted;
+      COMMENT ON SCHEMA walrus_jr_quoted IS 'walrus:table-not-found-after-quoted-migration';
+      CREATE TABLE walrus_jr_quoted."Orders" (id integer PRIMARY KEY, amount integer NOT NULL);
+      INSERT INTO walrus_jr_quoted."Orders" VALUES (1, 500);
+    END;
+    $walrus$;
+detect:
+- type: sql
+  target: primary
+  query: |
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM pg_class
+      WHERE relnamespace = 'walrus_jr_quoted'::regnamespace AND relkind = 'r' AND relname = 'Orders'
+    ) AND NOT EXISTS (
+      SELECT 1 FROM pg_class
+      WHERE relnamespace = 'walrus_jr_quoted'::regnamespace AND relkind = 'r' AND relname = 'orders'
+    ) THEN 1 ELSE 0 END;
+  expect: "1"
+  poll_interval: "2s"
+  timeout: "45s"
+hints:
+- "Посмотрите имена таблиц схемы walrus_jr_quoted в pg_class или через psql \\dt."
+- "Без кавычек PostgreSQL сворачивает идентификатор к нижнему регистру; проверьте, в каком регистре создана таблица."
+- "Проверочный ремонт: ALTER TABLE walrus_jr_quoted.\"Orders\" RENAME TO orders;"
+resolve:
+- type: sql
+  target: primary
+  query: |
+    DO $walrus$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_namespace AS n
+                 WHERE n.nspname = 'walrus_jr_quoted'
+                   AND obj_description(n.oid, 'pg_namespace') = 'walrus:table-not-found-after-quoted-migration') THEN
+        DROP TABLE IF EXISTS walrus_jr_quoted."Orders";
+        DROP TABLE IF EXISTS walrus_jr_quoted.orders;
+        DROP SCHEMA walrus_jr_quoted;
+      END IF;
+    END;
+    $walrus$;
